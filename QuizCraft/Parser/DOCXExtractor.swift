@@ -70,8 +70,9 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
     var lines: [ExtractedLine] = []
     var warnings: [String] = []
 
-    // Table depth
+    // Table & AlternateContent fallback depth
     private var tableDepth = 0
+    private var fallbackDepth = 0
 
     // Paragraph state
     private var inParagraph = false
@@ -81,6 +82,10 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
     private var underlineChars = 0
     private var colorChars = 0
     private var highlightChars = 0
+    private var leadingBold = false
+    private var leadingUnderline = false
+    private var leadingColored = false
+    private var recordedLeadingToken = false
     private var currentImages: [String] = []
 
     // Run state
@@ -118,6 +123,13 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
         attributes attributeDict: [String: String] = [:]
     ) {
         let local = localName(elementName)
+
+        // Bỏ qua <mc:Fallback> để tránh nhân đôi nội dung từ Word AlternateContent
+        if local == "Fallback" {
+            fallbackDepth += 1
+            return
+        }
+        guard fallbackDepth == 0 else { return }
 
         switch local {
         case "tbl":
@@ -214,7 +226,7 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if inTextElement {
+        if fallbackDepth == 0 && inTextElement {
             runBuffer.append(string)
         }
     }
@@ -226,6 +238,12 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?
     ) {
         let local = localName(elementName)
+
+        if local == "Fallback" {
+            fallbackDepth = max(0, fallbackDepth - 1)
+            return
+        }
+        guard fallbackDepth == 0 else { return }
 
         switch local {
         case "tbl":
@@ -259,15 +277,42 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
 
     private func appendRunText(_ text: String) {
         guard !text.isEmpty else { return }
-        currentText.append(text)
-        let nonWSCount = text.filter { !$0.isWhitespace }.count
+        // Chuẩn hóa khoảng trắng đặc biệt (NBSP \u{00A0}, thin space, v.v.) về dấu cách ASCII
+        let normalized = Self.normalizeUnicodeSpaces(text)
+        currentText.append(normalized)
+        let nonWSCount = normalized.filter { !$0.isWhitespace }.count
         if nonWSCount > 0 {
+            if !recordedLeadingToken {
+                recordedLeadingToken = true
+                leadingBold = runBold
+                leadingUnderline = runUnderline
+                leadingColored = runColored || runHighlighted
+            }
             totalChars += nonWSCount
             if runBold { boldChars += nonWSCount }
             if runUnderline { underlineChars += nonWSCount }
             if runColored { colorChars += nonWSCount }
             if runHighlighted { highlightChars += nonWSCount }
         }
+    }
+
+    /// Chuyển các ký tự khoảng trắng Unicode đặc biệt (đặc biệt là NBSP \u{00A0} trong Word)
+    /// thành dấu cách thường " " để các biểu thức chính quy \s hoạt động chính xác 100%.
+    /// Lưu ý: KHÔNG xóa \u{00AD} ở đây vì font TCVN3 dùng \u{00AD} cho chữ "ư".
+    private static func normalizeUnicodeSpaces(_ input: String) -> String {
+        var out = ""
+        out.reserveCapacity(input.count)
+        for scalar in input.unicodeScalars {
+            switch scalar.value {
+            case 0x00A0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000:
+                out.append(" ")
+            case 0x200B, 0x200C, 0x200D, 0xFEFF:
+                continue
+            default:
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     private func attachImage(relId: String) {
@@ -316,6 +361,10 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
         underlineChars = 0
         colorChars = 0
         highlightChars = 0
+        leadingBold = false
+        leadingUnderline = false
+        leadingColored = false
+        recordedLeadingToken = false
         currentImages = []
     }
 
@@ -329,6 +378,9 @@ private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
                 underlineRatio: Double(underlineChars) / denom,
                 colorRatio: Double(colorChars) / denom,
                 highlightRatio: Double(highlightChars) / denom,
+                leadingBold: leadingBold,
+                leadingUnderline: leadingUnderline,
+                leadingColored: leadingColored,
                 imageFilenames: currentImages,
                 isInTable: tableDepth > 0
             )

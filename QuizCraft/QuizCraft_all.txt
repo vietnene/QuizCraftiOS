@@ -1,0 +1,4327 @@
+﻿===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Models\QuizModels.swift =====
+import Foundation
+
+enum AnswerDetectionMethod: String, Codable, CaseIterable {
+    case explicitKey
+    case markerX
+    case markerStar
+    case markerBracket
+    case boldFormat
+    case colorOrHighlight
+    case underlineFormat
+    case defaultedToA
+    case manualEdit
+
+    var displayName: String {
+        switch self {
+        case .explicitKey: return "Dòng đáp án (Đáp án / DA=)"
+        case .markerX: return "Dấu X trước đáp án"
+        case .markerStar: return "Dấu * đánh dấu"
+        case .markerBracket: return "Thẻ [Đáp án]"
+        case .boldFormat: return "Chữ in đậm"
+        case .colorOrHighlight: return "Màu chữ / Tô nền"
+        case .underlineFormat: return "Gạch chân"
+        case .defaultedToA: return "Mặc định A (chưa tìm thấy)"
+        case .manualEdit: return "Chỉnh sửa thủ công"
+        }
+    }
+
+    var isAutoDetected: Bool {
+        switch self {
+        case .defaultedToA: return false
+        default: return true
+        }
+    }
+}
+
+struct QuizOption: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var label: String
+    var text: String
+    var imageFilename: String?
+
+    init(id: UUID = UUID(), label: String, text: String, imageFilename: String? = nil) {
+        self.id = id
+        self.label = label
+        self.text = text
+        self.imageFilename = imageFilename
+    }
+}
+
+struct QuizQuestion: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var originalNumber: Int
+    var prompt: String
+    var imageFilenames: [String]
+    var options: [QuizOption]
+    var correctOptionIndex: Int
+    var detectionMethod: AnswerDetectionMethod
+    var needsReview: Bool
+    var warningMessage: String?
+    var explanation: String?
+
+    init(
+        id: UUID = UUID(),
+        originalNumber: Int,
+        prompt: String,
+        imageFilenames: [String] = [],
+        options: [QuizOption],
+        correctOptionIndex: Int = 0,
+        detectionMethod: AnswerDetectionMethod = .defaultedToA,
+        needsReview: Bool = false,
+        warningMessage: String? = nil,
+        explanation: String? = nil
+    ) {
+        self.id = id
+        self.originalNumber = originalNumber
+        self.prompt = prompt
+        self.imageFilenames = imageFilenames
+        self.options = options
+        self.correctOptionIndex = correctOptionIndex
+        self.detectionMethod = detectionMethod
+        self.needsReview = needsReview
+        self.warningMessage = warningMessage
+        self.explanation = explanation
+    }
+
+    var correctLetter: String {
+        let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+        if correctOptionIndex >= 0 && correctOptionIndex < letters.count {
+            return letters[correctOptionIndex]
+        }
+        return "A"
+    }
+}
+
+struct QuizDeck: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var title: String
+    var sourceFilename: String
+    var sourceType: String
+    var createdAt: Date = Date()
+    var questions: [QuizQuestion]
+    var importWarnings: [String] = []
+    var tcvn3ConvertedCount: Int = 0
+
+    var defaultedToACount: Int {
+        questions.filter { $0.detectionMethod == .defaultedToA }.count
+    }
+
+    var needsReviewCount: Int {
+        questions.filter { $0.needsReview || $0.detectionMethod == .defaultedToA }.count
+    }
+
+    var imageQuestionCount: Int {
+        questions.filter { !$0.imageFilenames.isEmpty || $0.options.contains { $0.imageFilename != nil } }.count
+    }
+}
+
+struct QuizSessionConfig: Hashable {
+    var useAllQuestions: Bool = true
+    var questionCount: Int = 20
+    var shuffleQuestions: Bool = true
+    var shuffleOptions: Bool = true
+    var instantFeedback: Bool = true
+    var timeLimitMinutes: Int = 0 // 0 = không giới hạn
+}
+
+struct ActiveQuizItem: Identifiable, Hashable {
+    let id: UUID = UUID()
+    let question: QuizQuestion
+    let displayOptions: [QuizOption]
+    let correctDisplayIndex: Int
+    var selectedDisplayIndex: Int? = nil
+
+    var isAnswered: Bool { selectedDisplayIndex != nil }
+    var isCorrect: Bool { selectedDisplayIndex == correctDisplayIndex }
+
+    static let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+
+    static func buildItems(from deck: QuizDeck, config: QuizSessionConfig) -> [ActiveQuizItem] {
+        var pool = deck.questions.filter { !$0.options.isEmpty }
+        if config.shuffleQuestions {
+            pool.shuffle()
+        }
+        if !config.useAllQuestions {
+            let limit = max(1, min(config.questionCount, pool.count))
+            pool = Array(pool.prefix(limit))
+        }
+
+        return pool.map { q in
+            let safeCorrect = (q.correctOptionIndex >= 0 && q.correctOptionIndex < q.options.count) ? q.correctOptionIndex : 0
+            if config.shuffleOptions && q.options.count > 1 {
+                var indexed = q.options.enumerated().map { ($0.offset, $0.element) }
+                indexed.shuffle()
+                var newCorrect = 0
+                var newOptions: [QuizOption] = []
+                for (newIdx, pair) in indexed.enumerated() {
+                    if pair.0 == safeCorrect {
+                        newCorrect = newIdx
+                    }
+                    let label = newIdx < letters.count ? letters[newIdx] : "\(newIdx + 1)"
+                    newOptions.append(QuizOption(id: pair.1.id, label: label, text: pair.1.text, imageFilename: pair.1.imageFilename))
+                }
+                return ActiveQuizItem(question: q, displayOptions: newOptions, correctDisplayIndex: newCorrect)
+            } else {
+                let normalized = q.options.enumerated().map { idx, opt -> QuizOption in
+                    let label = idx < letters.count ? letters[idx] : "\(idx + 1)"
+                    return QuizOption(id: opt.id, label: label, text: opt.text, imageFilename: opt.imageFilename)
+                }
+                return ActiveQuizItem(question: q, displayOptions: normalized, correctDisplayIndex: safeCorrect)
+            }
+        }
+    }
+}
+
+struct QuizHistoryRecord: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var deckId: UUID
+    var deckTitle: String
+    var completedAt: Date = Date()
+    var correctCount: Int
+    var totalCount: Int
+    var durationSeconds: Int
+
+    var scoreOutOf10: Double {
+        guard totalCount > 0 else { return 0 }
+        return (Double(correctCount) / Double(totalCount)) * 10.0
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\DocumentImporter.swift =====
+import Foundation
+
+/// High-level coordinator that opens a security-scoped URL (.docx, .pdf, .txt),
+/// extracts styled lines + embedded images, and normalizes them into a QuizDeck.
+enum DocumentImporter {
+    static func importFile(from url: URL) async throws -> QuizDeck {
+        try await Task.detached(priority: .userInitiated) {
+            let needsStop = url.startAccessingSecurityScopedResource()
+            defer {
+                if needsStop {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+
+            let ext = url.pathExtension.lowercased()
+            let extracted: ExtractedDocument
+
+            switch ext {
+            case "docx":
+                extracted = try DOCXExtractor.extract(from: url)
+            case "pdf":
+                extracted = try PDFExtractor.extract(from: url)
+            case "txt", "md":
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                let lines = raw.components(separatedBy: .newlines).map { ExtractedLine(text: $0) }
+                extracted = ExtractedDocument(
+                    title: url.deletingPathExtension().lastPathComponent,
+                    sourceFilename: url.lastPathComponent,
+                    sourceType: "TXT",
+                    lines: lines
+                )
+            default:
+                throw DocumentExtractionError.unsupportedFormat(ext)
+            }
+
+            return QuizNormalizer.normalize(document: extracted)
+        }.value
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\DOCXExtractor.swift =====
+import Foundation
+import UIKit
+
+/// Extracts paragraphs, formatting signals (bold, underline, color, highlight), and embedded images from .docx files.
+final class DOCXExtractor {
+    static func extract(from url: URL) throws -> ExtractedDocument {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw DocumentExtractionError.unreadableFile
+        }
+
+        let zip = try MiniZipReader(data: data)
+
+        guard let docXMLData = zip.extractData(for: "word/document.xml") else {
+            throw DocumentExtractionError.missingDocumentXML
+        }
+
+        // Parse relationships for image rId -> target path
+        var relationships: [String: String] = [:]
+        if let relsData = zip.extractData(for: "word/_rels/document.xml.rels") {
+            let relsParser = RelsXMLDelegate()
+            let xp = XMLParser(data: relsData)
+            xp.delegate = relsParser
+            xp.parse()
+            relationships = relsParser.rels
+        }
+
+        // Parse document.xml
+        let docDelegate = DocumentXMLDelegate(zip: zip, relationships: relationships)
+        let xmlParser = XMLParser(data: docXMLData)
+        xmlParser.delegate = docDelegate
+        xmlParser.parse()
+
+        let title = url.deletingPathExtension().lastPathComponent
+        return ExtractedDocument(
+            title: title,
+            sourceFilename: url.lastPathComponent,
+            sourceType: "DOCX",
+            lines: docDelegate.lines,
+            warnings: docDelegate.warnings
+        )
+    }
+}
+
+private final class RelsXMLDelegate: NSObject, XMLParserDelegate {
+    var rels: [String: String] = [:]
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        if elementName == "Relationship" || elementName.hasSuffix(":Relationship") {
+            if let id = attributeDict["Id"], let target = attributeDict["Target"] {
+                rels[id] = target
+            }
+        }
+    }
+}
+
+private final class DocumentXMLDelegate: NSObject, XMLParserDelegate {
+    private let zip: MiniZipReader
+    private let relationships: [String: String]
+    private var savedImageByRelId: [String: String] = [:]
+
+    var lines: [ExtractedLine] = []
+    var warnings: [String] = []
+
+    // Table depth
+    private var tableDepth = 0
+
+    // Paragraph state
+    private var inParagraph = false
+    private var currentText = ""
+    private var totalChars = 0
+    private var boldChars = 0
+    private var underlineChars = 0
+    private var colorChars = 0
+    private var highlightChars = 0
+    private var currentImages: [String] = []
+
+    // Run state
+    private var inRun = false
+    private var inRunProperties = false
+    private var inTextElement = false
+    private var runBold = false
+    private var runUnderline = false
+    private var runColored = false
+    private var runHighlighted = false
+    private var runBuffer = ""
+
+    private static let neutralHexColors: Set<String> = [
+        "AUTO", "000000", "FFFFFF", "111111", "222222", "333333",
+        "444444", "1A1A1A", "262626", "212121", "0D0D0D"
+    ]
+
+    init(zip: MiniZipReader, relationships: [String: String]) {
+        self.zip = zip
+        self.relationships = relationships
+    }
+
+    private func localName(_ name: String) -> String {
+        if let idx = name.lastIndex(of: ":") {
+            return String(name[name.index(after: idx)...])
+        }
+        return name
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let local = localName(elementName)
+
+        switch local {
+        case "tbl":
+            tableDepth += 1
+
+        case "p":
+            inParagraph = true
+            resetParagraphState()
+
+        case "r":
+            if inParagraph {
+                inRun = true
+                runBold = false
+                runUnderline = false
+                runColored = false
+                runHighlighted = false
+                runBuffer = ""
+            }
+
+        case "rPr":
+            if inRun {
+                inRunProperties = true
+            }
+
+        case "b", "bCs":
+            if inRunProperties {
+                let val = (attributeDict["w:val"] ?? attributeDict["val"] ?? "true").lowercased()
+                if val != "0" && val != "false" {
+                    runBold = true
+                }
+            }
+
+        case "u":
+            if inRunProperties {
+                let val = (attributeDict["w:val"] ?? attributeDict["val"] ?? "single").lowercased()
+                if val != "none" && val != "0" && val != "false" {
+                    runUnderline = true
+                }
+            }
+
+        case "color":
+            if inRunProperties {
+                let val = (attributeDict["w:val"] ?? attributeDict["val"] ?? "auto").uppercased()
+                if !val.isEmpty && !Self.neutralHexColors.contains(val) {
+                    runColored = true
+                }
+            }
+
+        case "highlight":
+            if inRunProperties {
+                let val = (attributeDict["w:val"] ?? attributeDict["val"] ?? "none").lowercased()
+                if val != "none" && val != "white" {
+                    runHighlighted = true
+                }
+            }
+
+        case "shd":
+            if inRunProperties {
+                let fill = (attributeDict["w:fill"] ?? attributeDict["fill"] ?? "auto").uppercased()
+                if !fill.isEmpty && fill != "AUTO" && fill != "FFFFFF" && fill != "NONE" && fill != "F8F9FA" {
+                    runHighlighted = true
+                }
+            }
+
+        case "t", "instrText":
+            if inRun && local == "t" {
+                inTextElement = true
+                runBuffer = ""
+            }
+
+        case "tab":
+            if inRun {
+                appendRunText("   ")
+            }
+
+        case "br", "cr":
+            if inParagraph {
+                flushCurrentParagraph(keepImages: false)
+            }
+
+        case "blip":
+            if let rId = attributeDict["r:embed"] ?? attributeDict["embed"] ?? attributeDict["r:link"] {
+                attachImage(relId: rId)
+            }
+
+        case "imagedata":
+            if let rId = attributeDict["r:id"] ?? attributeDict["id"] ?? attributeDict["o:relid"] {
+                attachImage(relId: rId)
+            }
+
+        default:
+            break
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if inTextElement {
+            runBuffer.append(string)
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        let local = localName(elementName)
+
+        switch local {
+        case "tbl":
+            tableDepth = max(0, tableDepth - 1)
+
+        case "t":
+            if inTextElement {
+                appendRunText(runBuffer)
+                runBuffer = ""
+                inTextElement = false
+            }
+
+        case "rPr":
+            inRunProperties = false
+
+        case "r":
+            inRun = false
+            inRunProperties = false
+            inTextElement = false
+
+        case "p":
+            if inParagraph {
+                flushCurrentParagraph(keepImages: false)
+                inParagraph = false
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func appendRunText(_ text: String) {
+        guard !text.isEmpty else { return }
+        currentText.append(text)
+        let nonWSCount = text.filter { !$0.isWhitespace }.count
+        if nonWSCount > 0 {
+            totalChars += nonWSCount
+            if runBold { boldChars += nonWSCount }
+            if runUnderline { underlineChars += nonWSCount }
+            if runColored { colorChars += nonWSCount }
+            if runHighlighted { highlightChars += nonWSCount }
+        }
+    }
+
+    private func attachImage(relId: String) {
+        if let existing = savedImageByRelId[relId] {
+            if !currentImages.contains(existing) {
+                currentImages.append(existing)
+            }
+            return
+        }
+        guard var target = relationships[relId] else { return }
+        while target.hasPrefix("../") {
+            target = String(target.dropFirst(3))
+        }
+        let zipPath = target.hasPrefix("word/") ? target : "word/\(target)"
+        guard let imgData = zip.extractData(for: zipPath) else { return }
+
+        // Ensure image is renderable by iOS UIImage (converts if valid; skips EMF/WMF if unsupported)
+        guard let uiImage = UIImage(data: imgData) else {
+            warnings.append("Bỏ qua 1 hình ảnh không tương thích iOS (\(zipPath)).")
+            return
+        }
+
+        let ext = (zipPath as NSString).pathExtension.lowercased()
+        let dataToSave: Data
+        let saveExt: String
+        if ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" || ext == "webp" {
+            dataToSave = imgData
+            saveExt = ext == "jpeg" ? "jpg" : ext
+        } else if let png = uiImage.pngData() {
+            dataToSave = png
+            saveExt = "png"
+        } else {
+            return
+        }
+
+        if let saved = QuizStorage.saveImageDataToDisk(dataToSave, preferredExtension: saveExt) {
+            savedImageByRelId[relId] = saved
+            currentImages.append(saved)
+        }
+    }
+
+    private func resetParagraphState() {
+        currentText = ""
+        totalChars = 0
+        boldChars = 0
+        underlineChars = 0
+        colorChars = 0
+        highlightChars = 0
+        currentImages = []
+    }
+
+    private func flushCurrentParagraph(keepImages: Bool) {
+        let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty || !currentImages.isEmpty {
+            let denom = Double(max(1, totalChars))
+            let line = ExtractedLine(
+                text: trimmed,
+                boldRatio: Double(boldChars) / denom,
+                underlineRatio: Double(underlineChars) / denom,
+                colorRatio: Double(colorChars) / denom,
+                highlightRatio: Double(highlightChars) / denom,
+                imageFilenames: currentImages,
+                isInTable: tableDepth > 0
+            )
+            lines.append(line)
+        }
+        let savedImages = keepImages ? currentImages : []
+        resetParagraphState()
+        currentImages = savedImages
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\ExtractedDocument.swift =====
+import Foundation
+
+struct ExtractedLine {
+    var text: String
+    var boldRatio: Double = 0.0
+    var underlineRatio: Double = 0.0
+    var colorRatio: Double = 0.0
+    var highlightRatio: Double = 0.0
+    var imageFilenames: [String] = []
+    var isInTable: Bool = false
+
+    var isSignificantlyBold: Bool { boldRatio >= 0.45 }
+    var isSignificantlyUnderlined: Bool { underlineRatio >= 0.35 }
+    var hasDistinctColorOrHighlight: Bool { colorRatio >= 0.25 || highlightRatio >= 0.20 }
+}
+
+struct ExtractedDocument {
+    var title: String
+    var sourceFilename: String
+    var sourceType: String
+    var lines: [ExtractedLine]
+    var warnings: [String] = []
+}
+
+enum DocumentExtractionError: LocalizedError {
+    case unreadableFile
+    case invalidArchive
+    case missingDocumentXML
+    case invalidPDF
+    case unsupportedFormat(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadableFile:
+            return "Không thể đọc tệp tin. Vui lòng kiểm tra quyền truy cập tệp."
+        case .invalidArchive:
+            return "Tệp Word (.docx) bị hỏng hoặc không đúng định dạng nén chuẩn."
+        case .missingDocumentXML:
+            return "Không tìm thấy nội dung word/document.xml trong tệp Word."
+        case .invalidPDF:
+            return "Không thể mở tệp PDF. Tệp có thể bị lỗi hoặc được bảo vệ bằng mật khẩu."
+        case .unsupportedFormat(let ext):
+            return "Định dạng .\(ext) chưa được hỗ trợ. Vui lòng chọn tệp .docx, .pdf hoặc .txt."
+        }
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\MiniZipReader.swift =====
+import Foundation
+import Compression
+
+/// Lightweight pure-Swift ZIP archive reader supporting Stored (0) and Deflate (8) entries,
+/// including archives created with Data Descriptors (common in .docx files from Word / Google Docs).
+final class MiniZipReader {
+    struct Entry {
+        let name: String
+        let compressionMethod: UInt16
+        let compressedSize: UInt32
+        let uncompressedSize: UInt32
+        let localHeaderOffset: UInt32
+    }
+
+    private let data: Data
+    private(set) var entries: [String: Entry] = [:]
+
+    init(data: Data) throws {
+        self.data = data
+        try parseCentralDirectory()
+    }
+
+    func extractData(for path: String) -> Data? {
+        let normalized = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        guard let entry = entries[normalized] ?? entries.first(where: { $0.key.lowercased() == normalized.lowercased() })?.value else {
+            return nil
+        }
+        return decompress(entry: entry)
+    }
+
+    private func parseCentralDirectory() throws {
+        let totalLen = data.count
+        guard totalLen >= 22 else {
+            throw DocumentExtractionError.invalidArchive
+        }
+
+        // Locate End of Central Directory signature: 0x06054b50
+        let maxCommentSearch = min(totalLen - 22, 65535)
+        var eocdOffset: Int? = nil
+        for i in 0...maxCommentSearch {
+            let pos = totalLen - 22 - i
+            if readUInt32(at: pos) == 0x06054b50 {
+                eocdOffset = pos
+                break
+            }
+        }
+        guard let eocd = eocdOffset else {
+            throw DocumentExtractionError.invalidArchive
+        }
+
+        let entryCount = Int(readUInt16(at: eocd + 10))
+        let cdOffset = Int(readUInt32(at: eocd + 16))
+        guard cdOffset >= 0 && cdOffset < totalLen else {
+            throw DocumentExtractionError.invalidArchive
+        }
+
+        var cursor = cdOffset
+        for _ in 0..<entryCount {
+            guard cursor + 46 <= totalLen, readUInt32(at: cursor) == 0x02014b50 else {
+                break
+            }
+            let method = readUInt16(at: cursor + 10)
+            let compSize = readUInt32(at: cursor + 20)
+            let uncompSize = readUInt32(at: cursor + 24)
+            let nameLen = Int(readUInt16(at: cursor + 28))
+            let extraLen = Int(readUInt16(at: cursor + 30))
+            let commentLen = Int(readUInt16(at: cursor + 32))
+            let localOffset = readUInt32(at: cursor + 42)
+
+            let nameStart = cursor + 46
+            let nameEnd = nameStart + nameLen
+            guard nameEnd <= totalLen else { break }
+
+            let nameData = data.subdata(in: nameStart..<nameEnd)
+            let name = String(data: nameData, encoding: .utf8) ?? String(data: nameData, encoding: .isoLatin1) ?? ""
+
+            entries[name] = Entry(
+                name: name,
+                compressionMethod: method,
+                compressedSize: compSize,
+                uncompressedSize: uncompSize,
+                localHeaderOffset: localOffset
+            )
+
+            cursor = nameEnd + extraLen + commentLen
+        }
+    }
+
+    private func decompress(entry: Entry) -> Data? {
+        let lhOffset = Int(entry.localHeaderOffset)
+        guard lhOffset + 30 <= data.count, readUInt32(at: lhOffset) == 0x04034b50 else {
+            return nil
+        }
+        let localNameLen = Int(readUInt16(at: lhOffset + 26))
+        let localExtraLen = Int(readUInt16(at: lhOffset + 28))
+        let dataStart = lhOffset + 30 + localNameLen + localExtraLen
+        let dataEnd = dataStart + Int(entry.compressedSize)
+        guard dataStart >= 0, dataEnd <= data.count else {
+            return nil
+        }
+
+        let compressedSlice = data.subdata(in: dataStart..<dataEnd)
+
+        if entry.compressionMethod == 0 {
+            return compressedSlice
+        } else if entry.compressionMethod == 8 {
+            return inflateRawDeflate(compressedSlice, expectedSize: Int(entry.uncompressedSize))
+        }
+        return nil
+    }
+
+    private func inflateRawDeflate(_ compressed: Data, expectedSize: Int) -> Data? {
+        guard !compressed.isEmpty else { return Data() }
+
+        let dummyPointer = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        defer { dummyPointer.deallocate() }
+
+        var stream = compression_stream(
+            dst_ptr: dummyPointer,
+            dst_size: 0,
+            src_ptr: UnsafePointer(dummyPointer),
+            src_size: 0,
+            state: nil
+        )
+
+        var status = compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
+        guard status != COMPRESSION_STATUS_ERROR else { return nil }
+        defer { compression_stream_destroy(&stream) }
+
+        let chunkSize = max(65536, min(expectedSize + 1024, 512 * 1024))
+        let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { dstBuffer.deallocate() }
+
+        var output = Data()
+        if expectedSize > 0 && expectedSize < 50_000_000 {
+            output.reserveCapacity(expectedSize)
+        }
+
+        let success: Bool = compressed.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return false }
+            stream.src_ptr = base
+            stream.src_size = compressed.count
+
+            while true {
+                stream.dst_ptr = dstBuffer
+                stream.dst_size = chunkSize
+                status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+
+                let produced = chunkSize - stream.dst_size
+                if produced > 0 {
+                    output.append(dstBuffer, count: produced)
+                }
+
+                if status == COMPRESSION_STATUS_END {
+                    return true
+                } else if status == COMPRESSION_STATUS_ERROR {
+                    return false
+                } else if stream.src_size == 0 && produced == 0 {
+                    return !output.isEmpty
+                }
+            }
+        }
+
+        return success ? output : nil
+    }
+
+    private func readUInt16(at offset: Int) -> UInt16 {
+        let b0 = UInt16(data[offset])
+        let b1 = UInt16(data[offset + 1])
+        return b0 | (b1 << 8)
+    }
+
+    private func readUInt32(at offset: Int) -> UInt32 {
+        let b0 = UInt32(data[offset])
+        let b1 = UInt32(data[offset + 1])
+        let b2 = UInt32(data[offset + 2])
+        let b3 = UInt32(data[offset + 3])
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\PDFExtractor.swift =====
+import Foundation
+import PDFKit
+import UIKit
+
+/// Extracts styled lines (bold/underline/color) AND embedded images (positioned accurately by Y coordinate) from PDF files.
+final class PDFExtractor {
+    static func extract(from url: URL) throws -> ExtractedDocument {
+        guard let pdfDoc = PDFDocument(url: url) else {
+            throw DocumentExtractionError.invalidPDF
+        }
+
+        var allLines: [ExtractedLine] = []
+        var warnings: [String] = []
+        let pageCount = pdfDoc.pageCount
+
+        if pageCount == 0 {
+            throw DocumentExtractionError.invalidPDF
+        }
+
+        for pageIndex in 0..<pageCount {
+            guard let page = pdfDoc.page(at: pageIndex) else { continue }
+            let pageLines = extractPage(page: page, pageIndex: pageIndex)
+            allLines.append(contentsOf: pageLines)
+        }
+
+        if allLines.isEmpty {
+            warnings.append("PDF không có lớp văn bản (có thể là PDF dạng ảnh scan). Ứng dụng hiện hỗ trợ tốt nhất PDF có văn bản và hình ảnh nhúng.")
+        }
+
+        let title = url.deletingPathExtension().lastPathComponent
+        return ExtractedDocument(
+            title: title,
+            sourceFilename: url.lastPathComponent,
+            sourceType: "PDF",
+            lines: allLines,
+            warnings: warnings
+        )
+    }
+
+    private struct PositionedItem {
+        let topY: CGFloat // PDF coordinates: larger Y = higher on page
+        let order: Int
+        let line: ExtractedLine
+    }
+
+    private static func extractPage(page: PDFPage, pageIndex: Int) -> [ExtractedLine] {
+        var positioned: [PositionedItem] = []
+        var orderCounter = 0
+
+        // 1. Extract text lines with styling and Y coordinates
+        if let attrStr = page.attributedString, attrStr.length > 0 {
+            let fullString = attrStr.string as NSString
+            var cursor = 0
+            let length = fullString.length
+
+            while cursor < length {
+                let lineRange = fullString.lineRange(for: NSRange(location: cursor, length: 0))
+                let rawLine = fullString.substring(with: lineRange)
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if !trimmed.isEmpty {
+                    let styleStats = computeStyleStats(in: attrStr, range: lineRange)
+                    let topY: CGFloat
+                    if let sel = page.selection(for: lineRange) {
+                        let bounds = sel.bounds(for: page)
+                        topY = bounds.isEmpty ? CGFloat(10000 - orderCounter) : bounds.maxY
+                    } else {
+                        topY = CGFloat(10000 - orderCounter)
+                    }
+
+                    let line = ExtractedLine(
+                        text: trimmed,
+                        boldRatio: styleStats.boldRatio,
+                        underlineRatio: styleStats.underlineRatio,
+                        colorRatio: styleStats.colorRatio,
+                        highlightRatio: styleStats.highlightRatio,
+                        imageFilenames: [],
+                        isInTable: false
+                    )
+                    positioned.append(PositionedItem(topY: topY, order: orderCounter, line: line))
+                    orderCounter += 1
+                }
+
+                cursor = NSMaxRange(lineRange)
+            }
+        } else if let plain = page.string, !plain.isEmpty {
+            let rawLines = plain.components(separatedBy: .newlines)
+            for raw in rawLines {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    positioned.append(PositionedItem(
+                        topY: CGFloat(10000 - orderCounter),
+                        order: orderCounter,
+                        line: ExtractedLine(text: trimmed)
+                    ))
+                    orderCounter += 1
+                }
+            }
+        }
+
+        // 2. Detect embedded image regions using CGPDFScanner and render them cleanly via PDFPage
+        let imageRects = detectImageRects(on: page)
+        let mediaBox = page.bounds(for: .mediaBox)
+        let pageArea = max(1.0, mediaBox.width * mediaBox.height)
+
+        for rect in imageRects {
+            let clamped = rect.intersection(mediaBox)
+            guard !clamped.isNull, clamped.width >= 32, clamped.height >= 22 else { continue }
+            let areaRatio = (clamped.width * clamped.height) / pageArea
+            // Skip tiny decorative icons and full-page background/scan sheets
+            if areaRatio > 0.90 { continue }
+
+            if let rendered = renderRegion(clamped, from: page),
+               let jpgData = rendered.jpegData(compressionQuality: 0.88),
+               let savedName = QuizStorage.saveImageDataToDisk(jpgData, preferredExtension: "jpg") {
+                positioned.append(PositionedItem(
+                    topY: clamped.maxY,
+                    order: orderCounter,
+                    line: ExtractedLine(text: "", imageFilenames: [savedName])
+                ))
+                orderCounter += 1
+            }
+        }
+
+        // Sort top-to-bottom (descending Y in PDF coordinate space)
+        positioned.sort { lhs, rhs in
+            if abs(lhs.topY - rhs.topY) > 4.0 {
+                return lhs.topY > rhs.topY
+            }
+            return lhs.order < rhs.order
+        }
+
+        return positioned.map { $0.line }
+    }
+
+    private struct StyleStats {
+        let boldRatio: Double
+        let underlineRatio: Double
+        let colorRatio: Double
+        let highlightRatio: Double
+    }
+
+    private static func computeStyleStats(in attrStr: NSAttributedString, range: NSRange) -> StyleStats {
+        var total = 0
+        var bold = 0
+        var underline = 0
+        var colored = 0
+        var highlighted = 0
+
+        let nsText = attrStr.string as NSString
+        attrStr.enumerateAttributes(in: range, options: []) { attrs, subRange, _ in
+            let sub = nsText.substring(with: subRange)
+            let count = sub.filter { !$0.isWhitespace }.count
+            guard count > 0 else { return }
+            total += count
+
+            if let font = attrs[.font] as? UIFont {
+                let traits = font.fontDescriptor.symbolicTraits
+                let name = font.fontName.lowercased()
+                if traits.contains(.traitBold) || name.contains("bold") || name.contains("heavy") || name.contains("semibold") {
+                    bold += count
+                }
+            }
+
+            if let uStyle = attrs[.underlineStyle] as? Int, uStyle != 0 {
+                underline += count
+            }
+
+            if let fg = attrs[.foregroundColor] as? UIColor, isDistinctColor(fg) {
+                colored += count
+            }
+
+            if let bg = attrs[.backgroundColor] as? UIColor, isDistinctBackground(bg) {
+                highlighted += count
+            }
+        }
+
+        let denom = Double(max(1, total))
+        return StyleStats(
+            boldRatio: Double(bold) / denom,
+            underlineRatio: Double(underline) / denom,
+            colorRatio: Double(colored) / denom,
+            highlightRatio: Double(highlighted) / denom
+        )
+    }
+
+    private static func isDistinctColor(_ color: UIColor) -> Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return false }
+        if a < 0.2 { return false }
+        // Near black / dark gray / white are NOT distinct answer colors
+        let maxC = max(r, max(g, b))
+        let minC = min(r, min(g, b))
+        let saturation = maxC - minC
+        return saturation > 0.22
+    }
+
+    private static func isDistinctBackground(_ color: UIColor) -> Bool {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return false }
+        if a < 0.2 { return false }
+        // Ignore pure white or near-white background
+        if r > 0.94 && g > 0.94 && b > 0.94 { return false }
+        return true
+    }
+
+    private static func renderRegion(_ rect: CGRect, from page: PDFPage) -> UIImage? {
+        let scale: CGFloat = 2.0
+        let targetSize = CGSize(width: rect.width * scale, height: rect.height * scale)
+        guard targetSize.width > 10, targetSize.height > 10, targetSize.width < 4000, targetSize.height < 4000 else {
+            return nil
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            UIColor.white.setFill()
+            cg.fill(CGRect(origin: .zero, size: targetSize))
+
+            // Flip Y to PDF coordinate space and translate to crop rect
+            cg.translateBy(x: 0, y: targetSize.height)
+            cg.scaleBy(x: scale, y: -scale)
+            cg.translateBy(x: -rect.origin.x, y: -rect.origin.y)
+            page.draw(with: .mediaBox, to: cg)
+        }
+    }
+
+    private static func detectImageRects(on page: PDFPage) -> [CGRect] {
+        guard let cgPage = page.pageRef else { return [] }
+        guard let pageDict = cgPage.dictionary else { return [] }
+
+        let collector = PDFImageRectCollector(pageDict: pageDict)
+        guard let table = CGPDFOperatorTableCreate() else { return [] }
+        defer { CGPDFOperatorTableRelease(table) }
+
+        CGPDFOperatorTableSetCallback(table, "q") { _, info in
+            guard let info = info else { return }
+            let c = Unmanaged<PDFImageRectCollector>.fromOpaque(info).takeUnretainedValue()
+            c.pushState()
+        }
+        CGPDFOperatorTableSetCallback(table, "Q") { _, info in
+            guard let info = info else { return }
+            let c = Unmanaged<PDFImageRectCollector>.fromOpaque(info).takeUnretainedValue()
+            c.popState()
+        }
+        CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in
+            guard let info = info else { return }
+            var f: CGPDFReal = 0, e: CGPDFReal = 0, d: CGPDFReal = 0, cVal: CGPDFReal = 0, b: CGPDFReal = 0, a: CGPDFReal = 0
+            guard CGPDFScannerPopNumber(scanner, &f),
+                  CGPDFScannerPopNumber(scanner, &e),
+                  CGPDFScannerPopNumber(scanner, &d),
+                  CGPDFScannerPopNumber(scanner, &cVal),
+                  CGPDFScannerPopNumber(scanner, &b),
+                  CGPDFScannerPopNumber(scanner, &a) else { return }
+            let m = CGAffineTransform(a: a, b: b, c: cVal, d: d, tx: e, ty: f)
+            let collector = Unmanaged<PDFImageRectCollector>.fromOpaque(info).takeUnretainedValue()
+            collector.concat(m)
+        }
+        CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in
+            guard let info = info else { return }
+            var namePtr: UnsafePointer<Int8>? = nil
+            guard CGPDFScannerPopName(scanner, &namePtr), let namePtr = namePtr else { return }
+            let collector = Unmanaged<PDFImageRectCollector>.fromOpaque(info).takeUnretainedValue()
+            collector.handleDo(xObjectName: namePtr)
+        }
+
+        let contentStream = CGPDFContentStreamCreateWithPage(cgPage)
+        let infoPtr = Unmanaged.passUnretained(collector).toOpaque()
+        let scanner = CGPDFScannerCreate(contentStream, table, infoPtr)
+        CGPDFScannerScan(scanner)
+        CGPDFScannerRelease(scanner)
+        CGPDFContentStreamRelease(contentStream)
+
+        // Deduplicate overlapping image rects
+        var unique: [CGRect] = []
+        for r in collector.imageRects {
+            if !unique.contains(where: { existing in
+                let inter = existing.intersection(r)
+                let minArea = min(existing.width * existing.height, r.width * r.height)
+                return !inter.isNull && (inter.width * inter.height) > minArea * 0.85
+            }) {
+                unique.append(r)
+            }
+        }
+        return unique
+    }
+}
+
+private final class PDFImageRectCollector {
+    let pageDict: CGPDFDictionaryRef
+    var ctmStack: [CGAffineTransform] = [.identity]
+    var imageRects: [CGRect] = []
+
+    init(pageDict: CGPDFDictionaryRef) {
+        self.pageDict = pageDict
+    }
+
+    var currentCTM: CGAffineTransform {
+        get { ctmStack.last ?? .identity }
+        set {
+            if ctmStack.isEmpty {
+                ctmStack.append(newValue)
+            } else {
+                ctmStack[ctmStack.count - 1] = newValue
+            }
+        }
+    }
+
+    func pushState() {
+        ctmStack.append(currentCTM)
+    }
+
+    func popState() {
+        if ctmStack.count > 1 {
+            ctmStack.removeLast()
+        }
+    }
+
+    func concat(_ matrix: CGAffineTransform) {
+        currentCTM = matrix.concatenating(currentCTM)
+    }
+
+    func handleDo(xObjectName: UnsafePointer<Int8>) {
+        var resources: CGPDFDictionaryRef? = nil
+        guard CGPDFDictionaryGetDictionary(pageDict, "Resources", &resources), let res = resources else { return }
+        var xObjects: CGPDFDictionaryRef? = nil
+        guard CGPDFDictionaryGetDictionary(res, "XObject", &xObjects), let xObjDict = xObjects else { return }
+        var stream: CGPDFStreamRef? = nil
+        guard CGPDFDictionaryGetStream(xObjDict, xObjectName, &stream), let xStream = stream else { return }
+        guard let streamDict = CGPDFStreamGetDictionary(xStream) else { return }
+
+        var subtypePtr: UnsafePointer<Int8>? = nil
+        guard CGPDFDictionaryGetName(streamDict, "Subtype", &subtypePtr), let subtypePtr = subtypePtr else { return }
+        let subtype = String(cString: subtypePtr)
+
+        if subtype == "Image" {
+            let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            let transformed = unitRect.applying(currentCTM).standardized
+            if transformed.width >= 30 && transformed.height >= 20 {
+                imageRects.append(transformed)
+            }
+        }
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\QuizNormalizer.swift =====
+import Foundation
+
+/// Normalizes heterogeneous Word/PDF/TXT extracted lines into a single unified QuizDeck format.
+/// Supports standard Vietnamese quizzes, bold/color/underline/X/*/[Đáp án] keys,
+/// messy VB-style dumps (CAU/HA/TA/DA including corrupted numbering), TCVN3 auto-decoding,
+/// unlabeled 4-line options, inline images, and mandatory fallback-to-A reporting.
+final class QuizNormalizer {
+    private struct DraftOption {
+        var text: String
+        var imageFilename: String?
+        var boldRatio: Double
+        var underlineRatio: Double
+        var colorRatio: Double
+        var highlightRatio: Double
+        var markerMethod: AnswerDetectionMethod?
+    }
+
+    private struct DraftQuestion {
+        var displayNumber: Int
+        var promptLines: [String] = []
+        var extraUnlabeledLines: [ExtractedLine] = []
+        var imageFilenames: [String] = []
+        var options: [DraftOption] = []
+        var explicitAnswerIndex: Int?
+        var explanationLines: [String] = []
+        var malformedNote: String?
+    }
+
+    // Compiled regex helpers
+    private static func regex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression {
+        return try! NSRegularExpression(pattern: pattern, options: options)
+    }
+
+    // 1. VB-style option: DA(82,1) = "...", TA(1, 1) = "...", TA, 1) = "...", CAU(103,3) = "...", DA3,1) = "..."
+    private static let vbOptionRegex = regex(
+        #"^(?:DA|TA|TB|TC|PA|OPT|CAU|HA)\s*\(?\s*\d*\s*,\s*(\d+)\s*\)?\s*=\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+    // 2. Truncated VB option with comma: "0,1) = ...", "9,4) = ..."
+    private static let truncatedCommaOptionRegex = regex(
+        #"^\d+\s*,\s*(\d+)\s*\)\s*=\s*(.*)$"#
+    )
+    // 3. Truncated VB option single digit: "1) = ...", "2) = ..."
+    private static let truncatedDigitOptionRegex = regex(
+        #"^([1-8])\s*\)\s*=\s*(.*)$"#
+    )
+    // 4. VB-style question (including broken ones like HA) =, HA(9 =, HA(1=, HA=, HA1) =, CAU(9=, CAU(10=):
+    private static let vbQuestionRegex = regex(
+        #"^(?:CAU|HA|HB|HC|HD|CH|CAUHOI)\s*(?:\(\s*\d*\s*\)?|\d+\)?|\))?\s*=\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+    // 5. VB metadata lines: DA(45) = 1, DiemA(45) = 1, (45)
+    private static let vbAnswerMetaRegex = regex(
+        #"^(?:DA|DapAn|KEY)\s*\(\s*\d+\s*\)\s*=\s*([1-8A-Ha-h])\s*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let vbScoreMetaRegex = regex(
+        #"^(?:DiemA|Diem|Point|Score)\s*\(\s*\d*\s*\)\s*=\s*[\d.,]+\s*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let strayParenNumberRegex = regex(#"^\(\s*\d+\s*\)\s*$"#)
+
+    // 6. Standard Vietnamese question header: "Câu 1:", "Câu 79 (1.2đ) :", "Câu A07 (1.0 điểm | Ảnh #01):", "Câu3:"
+    private static let cauQuestionRegex = regex(
+        #"^(?:Câu|Cau|Question|Bài|Bai)\s*([A-Za-z]?\d+)(?:\s*\([^)]*\))?\s*[:.\-–]?\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+    // 7. Numbered question: "1. An toàn máy tính là gì?", "61.Bản rõ là?", "24." Cho biết..."
+    private static let numberedQuestionRegex = regex(
+        #"^(\d{1,4})\s*[.)]\s*(.+)$"#
+    )
+
+    // 8. Standard option A-F with optional leading X / * / checkmark
+    private static let standardOptionRegex = regex(
+        #"^(?:(\*|\[[xX✓✔]\]\s*|[xX✓✔√→>]\s+))?([A-Fa-f])\s*[.):]\s*(.*)$"#
+    )
+
+    // 9. Explicit answer line: "Đáp án đúng: C. Repeater", "Đáp án: B", "Answer: A", "ĐA: D"
+    private static let explicitAnswerRegex = regex(
+        #"^(?:Đáp\s*án(?:\s*đúng)?|Dap\s*an(?:\s*dung)?|ĐA|Answer|Key|Trả\s*lời)\s*[:=\-–]\s*([A-Fa-f1-6])(?:\b|[.)\s].*|$)"#,
+        options: [.caseInsensitive]
+    )
+
+    // 10. Explanation / note line
+    private static let explanationRegex = regex(
+        #"^(?:Ghi\s*chú|Giải\s*thích|Lời\s*giải|Hướng\s*dẫn|Note)\b\s*(.*)$"#,
+        options: [.caseInsensitive]
+    )
+
+    // 11. Section header / noise lines to ignore between questions
+    private static let sectionHeaderRegex = regex(
+        #"^(?:PHẦN\s+[IVX0-9A-Z]+|CHƯƠNG\s+[IVX0-9]+|MỤC\s+[IVX0-9]+|NGÂN\s*HÀNG\s*CÂU\s*HỎI|BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN\s*THAM\s*KHẢO|Quy\s*ước\s*đánh\s*dấu)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    // 12. Bracketed answer marker inside option text: "[Đáp án theo .exe]", "[Đáp án đúng]", "(Đáp án đúng)", "[Đúng]"
+    private static let bracketAnswerMarkerRegex = regex(
+        #"\s*(?:\[\s*(?:Đáp\s*án[^\]]*|Đúng|Correct)\s*\]|\(\s*(?:Đáp\s*án\s*đúng|Đúng|Correct)\s*\))\s*"#,
+        options: [.caseInsensitive]
+    )
+
+    // 13. Trailing answer key entry like "1.A", "2-C", "Câu 3: B"
+    private static let trailingKeyPairRegex = regex(
+        #"(?:Câu\s*)?(\d{1,4})\s*[:.\-–)]\s*([A-Fa-f])(?=\s|$|,|;)"#,
+        options: [.caseInsensitive]
+    )
+
+    static func normalize(document: ExtractedDocument) -> QuizDeck {
+        var warnings = document.warnings
+        var tcvn3Count = 0
+
+        // Step 1: Preprocess lines (TCVN3 conversion + split inline A/B/C/D options if on 1 line)
+        var processedLines: [ExtractedLine] = []
+        for rawLine in document.lines {
+            let (convertedText, didConvert) = TCVN3Converter.convertIfNeeded(rawLine.text)
+            if didConvert { tcvn3Count += 1 }
+
+            var cleanLine = rawLine
+            cleanLine.text = convertedText
+
+            // Skip summary table rows that clearly don't look like questions or options
+            if cleanLine.isInTable && cleanLine.imageFilenames.isEmpty {
+                let t = cleanLine.text
+                if !looksLikeQuestionOrOption(t) {
+                    continue
+                }
+            }
+
+            let split = splitInlineOptionsIfNeeded(cleanLine)
+            processedLines.append(contentsOf: split)
+        }
+
+        // Step 2: Check for a trailing answer-key block (e.g., "ĐÁP ÁN" at end of file)
+        var trailingKeyMap: [Int: Int] = [:]
+        let contentLines = extractTrailingAnswerKey(from: processedLines, keyMap: &trailingKeyMap)
+
+        // Step 3: State-machine parse into DraftQuestions
+        var drafts: [DraftQuestion] = []
+        var current: DraftQuestion? = nil
+        var autoCounter = 0
+        var inExplanation = false
+
+        func flushCurrent() {
+            if let q = current {
+                drafts.append(q)
+            }
+            current = nil
+            inExplanation = false
+        }
+
+        for line in contentLines {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // Image-only line
+            if trimmed.isEmpty {
+                if !line.imageFilenames.isEmpty {
+                    if current != nil {
+                        if current!.options.isEmpty {
+                            current!.imageFilenames.append(contentsOf: line.imageFilenames)
+                        } else if current!.options.last?.imageFilename == nil {
+                            current!.options[current!.options.count - 1].imageFilename = line.imageFilenames.first
+                            if line.imageFilenames.count > 1 {
+                                current!.imageFilenames.append(contentsOf: line.imageFilenames.dropFirst())
+                            }
+                        } else {
+                            current!.imageFilenames.append(contentsOf: line.imageFilenames)
+                        }
+                    }
+                }
+                continue
+            }
+
+            // Ignore section headers or stray VB metadata
+            if matches(sectionHeaderRegex, in: trimmed) {
+                continue
+            }
+            if matches(vbScoreMetaRegex, in: trimmed) || matches(strayParenNumberRegex, in: trimmed) {
+                continue
+            }
+
+            // Check VB answer metadata: DA(45) = 1
+            if let caps = capture(vbAnswerMetaRegex, in: trimmed), current != nil {
+                if let idx = answerTokenToIndex(caps[0]) {
+                    current!.explicitAnswerIndex = idx
+                }
+                continue
+            }
+
+            // Check explicit answer line: "Đáp án đúng: C..."
+            if let caps = capture(explicitAnswerRegex, in: trimmed), current != nil {
+                if let idx = answerTokenToIndex(caps[0]) {
+                    current!.explicitAnswerIndex = idx
+                }
+                inExplanation = false
+                continue
+            }
+
+            // Check explanation / note line
+            if matches(explanationRegex, in: trimmed), current != nil {
+                current!.explanationLines.append(trimmed)
+                inExplanation = true
+                continue
+            }
+
+            // Check VB Option FIRST (must run before VB Question so CAU(103,3) is caught as an option!)
+            if let caps = capture(vbOptionRegex, in: trimmed), current != nil {
+                inExplanation = false
+                let rawBody = cleanVBText(caps[1])
+                appendOption(rawBody: rawBody, leadingMarker: nil, line: line, to: &current!)
+                continue
+            }
+            if let caps = capture(truncatedCommaOptionRegex, in: trimmed), current != nil {
+                inExplanation = false
+                let rawBody = cleanVBText(caps[1])
+                appendOption(rawBody: rawBody, leadingMarker: nil, line: line, to: &current!)
+                continue
+            }
+            if let caps = capture(truncatedDigitOptionRegex, in: trimmed), current != nil {
+                inExplanation = false
+                let rawBody = cleanVBText(caps[1])
+                appendOption(rawBody: rawBody, leadingMarker: nil, line: line, to: &current!)
+                continue
+            }
+
+            // Check VB Question: CAU(82) = ..., HA(1) = ..., HA) = ..., HA= ..., HA1) = ...
+            if let caps = capture(vbQuestionRegex, in: trimmed) {
+                flushCurrent()
+                autoCounter += 1
+                let body = cleanVBText(caps[0])
+                var q = DraftQuestion(displayNumber: autoCounter)
+                if !body.isEmpty { q.promptLines.append(body) }
+                q.imageFilenames.append(contentsOf: line.imageFilenames)
+                current = q
+                continue
+            }
+
+            // Check standard "Câu X:" question
+            if let caps = capture(cauQuestionRegex, in: trimmed) {
+                flushCurrent()
+                autoCounter += 1
+                let numStr = caps[0].filter { $0.isNumber }
+                let parsedNum = Int(numStr) ?? autoCounter
+                let body = cleanOuterQuotes(caps[1])
+                var q = DraftQuestion(displayNumber: parsedNum)
+                if !body.isEmpty { q.promptLines.append(body) }
+                q.imageFilenames.append(contentsOf: line.imageFilenames)
+                current = q
+                continue
+            }
+
+            // Check numbered question: "1. ...", "61.Bản rõ là?"
+            if let caps = capture(numberedQuestionRegex, in: trimmed),
+               let num = Int(caps[0]), num >= 1 && num <= 2500 {
+                let body = caps[1].trimmingCharacters(in: .whitespaces)
+                let shouldStartNew: Bool
+                if current == nil {
+                    shouldStartNew = true
+                } else if current!.options.count >= 2 {
+                    shouldStartNew = true
+                } else if num == current!.displayNumber + 1 && !current!.promptLines.isEmpty {
+                    shouldStartNew = true
+                } else if current!.promptLines.isEmpty && current!.options.isEmpty {
+                    shouldStartNew = true
+                } else {
+                    shouldStartNew = false
+                }
+
+                if shouldStartNew && !body.isEmpty {
+                    flushCurrent()
+                    autoCounter += 1
+                    var q = DraftQuestion(displayNumber: num)
+                    q.promptLines.append(cleanOuterQuotes(body))
+                    q.imageFilenames.append(contentsOf: line.imageFilenames)
+                    current = q
+                    continue
+                }
+            }
+
+            // Check standard option: "A. ...", "X A. ...", "*B. ...", "a. ..."
+            if let caps = capture(standardOptionRegex, in: trimmed), current != nil {
+                let leadingMarker = caps[0].trimmingCharacters(in: .whitespaces)
+                let letter = caps[1].uppercased()
+                let rawBody = caps[2]
+
+                if isValidStandardOptionTransition(letter: letter, existingCount: current!.options.count, hasLeadingMarker: !leadingMarker.isEmpty) {
+                    inExplanation = false
+                    appendOption(
+                        rawBody: cleanOuterQuotes(rawBody),
+                        leadingMarker: leadingMarker.isEmpty ? nil : leadingMarker,
+                        line: line,
+                        to: &current!
+                    )
+                    continue
+                }
+            }
+
+            // Continuation lines
+            guard current != nil else { continue }
+
+            if inExplanation {
+                current!.explanationLines.append(trimmed)
+            } else if !current!.options.isEmpty {
+                // Continuation of last option (unless it's VB continuation for prompt? No, options already started)
+                let cleaned = cleanVBText(trimmed)
+                if !cleaned.isEmpty {
+                    let lastIdx = current!.options.count - 1
+                    let sep = current!.options[lastIdx].text.isEmpty ? "" : " "
+                    current!.options[lastIdx].text += sep + cleaned
+                    if current!.options[lastIdx].text.hasSuffix("*") && current!.options[lastIdx].markerMethod == nil {
+                        current!.options[lastIdx].text = String(current!.options[lastIdx].text.dropLast()).trimmingCharacters(in: .whitespaces)
+                        current!.options[lastIdx].markerMethod = .markerStar
+                    }
+                    if let img = line.imageFilenames.first, current!.options[lastIdx].imageFilename == nil {
+                        current!.options[lastIdx].imageFilename = img
+                    }
+                }
+            } else {
+                // No explicit options yet: could be prompt text, VB multiline prompt, OR unlabeled options (like Sample 3)
+                if current!.promptLines.isEmpty {
+                    let cleaned = cleanVBText(trimmed)
+                    if !cleaned.isEmpty {
+                        current!.promptLines.append(cleaned)
+                    }
+                    current!.imageFilenames.append(contentsOf: line.imageFilenames)
+                } else {
+                    current!.extraUnlabeledLines.append(line)
+                    current!.imageFilenames.append(contentsOf: line.imageFilenames)
+                }
+            }
+        }
+        flushCurrent()
+
+        // Step 4: Finalize DraftQuestions into QuizQuestions
+        var finalQuestions: [QuizQuestion] = []
+        var defaultedIndices: [Int] = []
+        var incompleteIndices: [Int] = []
+        let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+
+        for (idx, var draft) in drafts.enumerated() {
+            let seqNum = idx + 1
+
+            // Resolve unlabeled extra lines (either prompt continuation or unlabeled 4-line options)
+            resolveUnlabeledLines(in: &draft)
+
+            let prompt = draft.promptLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if prompt.isEmpty && draft.options.isEmpty && draft.imageFilenames.isEmpty {
+                continue
+            }
+
+            // Build options array
+            var options: [QuizOption] = []
+            for (optIdx, dOpt) in draft.options.enumerated() {
+                let label = optIdx < letters.count ? letters[optIdx] : "\(optIdx + 1)"
+                options.append(QuizOption(label: label, text: dOpt.text, imageFilename: dOpt.imageFilename))
+            }
+
+            // Apply trailing answer key map if no explicit key found yet
+            if draft.explicitAnswerIndex == nil, let mapped = trailingKeyMap[draft.displayNumber] {
+                draft.explicitAnswerIndex = mapped
+            }
+
+            // Determine correct answer + detection method
+            let (correctIdx, method) = detectCorrectAnswer(draft: draft, optionCount: options.count)
+
+            var needsReview = false
+            var warningMsg: String? = nil
+
+            if options.count < 2 {
+                needsReview = true
+                warningMsg = options.isEmpty
+                    ? "Câu hỏi không có phương án A/B/C/D (có thể là câu tự luận hoặc lỗi định dạng)."
+                    : "Câu hỏi chỉ có 1 phương án/gợi ý (dạng ôn tập ngắn)."
+                incompleteIndices.append(seqNum)
+            } else if method == .defaultedToA {
+                needsReview = true
+                warningMsg = "Không tìm thấy dấu hiệu đáp án đúng trong tệp — đã tự động gán mặc định là A."
+                defaultedIndices.append(seqNum)
+            } else if options.contains(where: { $0.text.trimmingCharacters(in: .whitespaces).isEmpty && $0.imageFilename == nil }) {
+                needsReview = true
+                warningMsg = "Có phương án bị trống nội dung trong tệp gốc."
+            }
+
+            let explanation = draft.explanationLines.isEmpty ? nil : draft.explanationLines.joined(separator: "\n")
+
+            let question = QuizQuestion(
+                originalNumber: draft.displayNumber,
+                prompt: prompt.isEmpty ? "(Câu hỏi không có nội dung chữ — xem hình ảnh)" : prompt,
+                imageFilenames: draft.imageFilenames,
+                options: options,
+                correctOptionIndex: min(correctIdx, max(0, options.count - 1)),
+                detectionMethod: method,
+                needsReview: needsReview,
+                warningMessage: warningMsg,
+                explanation: explanation
+            )
+            finalQuestions.append(question)
+        }
+
+        // Compose mandatory summary warnings for the user
+        if tcvn3Count > 0 {
+            warnings.append("Đã tự động giải mã \(tcvn3Count) dòng bị lỗi font TCVN3 (.VnTime) sang tiếng Việt Unicode chuẩn.")
+        }
+        if !defaultedIndices.isEmpty {
+            let preview = defaultedIndices.prefix(12).map { "Câu \($0)" }.joined(separator: ", ")
+            let suffix = defaultedIndices.count > 12 ? " và \(defaultedIndices.count - 12) câu khác" : ""
+            warnings.append("⚠️ Không tìm thấy đáp án đúng ở \(defaultedIndices.count) câu (\(preview)\(suffix)) → Đã mặc định đáp án đúng là A. Bạn có thể kiểm tra hoặc chỉnh đáp án hàng loạt A/B/C/D.")
+        }
+        if !incompleteIndices.isEmpty {
+            warnings.append("Phát hiện \(incompleteIndices.count) câu không đủ phương án trắc nghiệm (dạng tự luận / ôn tập ngắn) — sẽ được đánh dấu cần kiểm tra.")
+        }
+        if finalQuestions.isEmpty {
+            warnings.append("Không nhận diện được câu hỏi nào từ tệp. Hãy kiểm tra lại định dạng tệp nguồn.")
+        }
+
+        return QuizDeck(
+            title: document.title,
+            sourceFilename: document.sourceFilename,
+            sourceType: document.sourceType,
+            questions: finalQuestions,
+            importWarnings: warnings,
+            tcvn3ConvertedCount: tcvn3Count
+        )
+    }
+
+    // MARK: - Unlabeled Line Resolution
+
+    private static func resolveUnlabeledLines(in draft: inout DraftQuestion) {
+        guard !draft.extraUnlabeledLines.isEmpty else { return }
+
+        // If explicit options (A/B/C/D or DA/TA) were already parsed, any extra lines
+        // collected before the first option are multiline prompt continuations!
+        if !draft.options.isEmpty {
+            for extra in draft.extraUnlabeledLines {
+                let cleaned = cleanVBText(extra.text)
+                if !cleaned.isEmpty {
+                    draft.promptLines.append(cleaned)
+                }
+            }
+            draft.extraUnlabeledLines.removeAll()
+            return
+        }
+
+        let extras = draft.extraUnlabeledLines
+        let texts = extras.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !texts.isEmpty else { return }
+
+        // Check if this is VB multiline continuation ("& vbCrLf & _")
+        let hasVBContinuation = draft.promptLines.contains { $0.contains("vbCrLf") || $0.hasSuffix("_") }
+            || texts.contains { $0.contains("vbCrLf") || $0.hasSuffix("_") }
+        if hasVBContinuation {
+            for t in texts {
+                let cleaned = cleanVBText(t)
+                if !cleaned.isEmpty { draft.promptLines.append(cleaned) }
+            }
+            return
+        }
+
+        // Case 1: Single/multiple dash lines like "- Chia sẻ tài nguyên..." (Sample 3 short answer)
+        if texts.count == 1 && texts[0].hasPrefix("-") {
+            let answerText = String(texts[0].dropFirst()).trimmingCharacters(in: .whitespaces)
+            if !answerText.isEmpty {
+                draft.options.append(DraftOption(
+                    text: answerText,
+                    imageFilename: nil,
+                    boldRatio: extras[0].boldRatio,
+                    underlineRatio: extras[0].underlineRatio,
+                    colorRatio: extras[0].colorRatio,
+                    highlightRatio: extras[0].highlightRatio,
+                    markerMethod: .explicitKey
+                ))
+            }
+            return
+        }
+
+        // Case 2: Unlabeled 4-option multiple choice (Sample 3 Câu 108..269: 4 lines, one ends/starts with "*")
+        let hasStarOption = texts.contains { $0.hasSuffix("*") || $0.hasPrefix("*") }
+        let hasDistinctFormat = extras.filter { $0.isSignificantlyBold || $0.hasDistinctColorOrHighlight || $0.isSignificantlyUnderlined }.count == 1
+        let looksLikeFourOptions = (texts.count >= 2 && texts.count <= 6 && (hasStarOption || hasDistinctFormat))
+            || (texts.count == 4 && !texts.contains { $0.hasPrefix("-") })
+
+        if looksLikeFourOptions {
+            for line in extras {
+                let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { continue }
+                var body = t
+                var marker: AnswerDetectionMethod? = nil
+                if body.hasPrefix("*") {
+                    body = String(body.dropFirst()).trimmingCharacters(in: .whitespaces)
+                    marker = .markerStar
+                } else if body.hasSuffix("*") {
+                    body = String(body.dropLast()).trimmingCharacters(in: .whitespaces)
+                    marker = .markerStar
+                }
+                draft.options.append(DraftOption(
+                    text: body,
+                    imageFilename: line.imageFilenames.first,
+                    boldRatio: line.boldRatio,
+                    underlineRatio: line.underlineRatio,
+                    colorRatio: line.colorRatio,
+                    highlightRatio: line.highlightRatio,
+                    markerMethod: marker
+                ))
+            }
+        } else {
+            // Otherwise treat as multiline prompt continuation
+            for t in texts {
+                let cleaned = cleanVBText(t)
+                if !cleaned.isEmpty {
+                    draft.promptLines.append(cleaned)
+                }
+            }
+        }
+    }
+
+    // MARK: - Option Building & Answer Detection
+
+    private static func appendOption(
+        rawBody: String,
+        leadingMarker: String?,
+        line: ExtractedLine,
+        to draft: inout DraftQuestion
+    ) {
+        var text = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        var marker: AnswerDetectionMethod? = nil
+
+        // Leading marker from regex (X, *, ✓, [x], etc.)
+        if let m = leadingMarker, !m.isEmpty {
+            if m == "*" {
+                marker = .markerStar
+            } else {
+                marker = .markerX
+            }
+        }
+
+        // Bracket marker inside option text: "[Đáp án theo .exe]", "[Đáp án đúng]", "(Đúng)"
+        let nsText = text as NSString
+        if bracketAnswerMarkerRegex.firstMatch(in: text, range: NSRange(location: 0, length: nsText.length)) != nil {
+            text = bracketAnswerMarkerRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(location: 0, length: nsText.length),
+                withTemplate: " "
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            if marker == nil {
+                marker = .markerBracket
+            }
+        }
+
+        // Trailing asterisk marker (e.g., "Phương tiện truyền*")
+        if text.hasSuffix("*") && !text.hasSuffix("**") {
+            text = String(text.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            if marker == nil {
+                marker = .markerStar
+            }
+        }
+
+        // Leading checkmark inside body
+        for sym in ["✓", "✔", "√"] {
+            if text.hasPrefix(sym) {
+                text = String(text.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                if marker == nil {
+                    marker = .markerX
+                }
+            }
+        }
+
+        draft.options.append(DraftOption(
+            text: text,
+            imageFilename: line.imageFilenames.first,
+            boldRatio: line.boldRatio,
+            underlineRatio: line.underlineRatio,
+            colorRatio: line.colorRatio,
+            highlightRatio: line.highlightRatio,
+            markerMethod: marker
+        ))
+    }
+
+    private static func detectCorrectAnswer(draft: DraftQuestion, optionCount: Int) -> (Int, AnswerDetectionMethod) {
+        guard optionCount > 0 else { return (0, .defaultedToA) }
+
+        // Priority 1: Explicit key line ("Đáp án đúng: C", "DA(45) = 1", or trailing key table)
+        if let exp = draft.explicitAnswerIndex, exp >= 0 && exp < optionCount {
+            return (exp, .explicitKey)
+        }
+
+        // Priority 2: Explicit inline option marker (X, *, [Đáp án])
+        if let idx = draft.options.firstIndex(where: { $0.markerMethod != nil }),
+           let method = draft.options[idx].markerMethod {
+            return (idx, method)
+        }
+
+        // Priority 3: Color or Highlight formatting (unique standout option)
+        if let idx = standoutOptionIndex(in: draft.options, score: { max($0.colorRatio, $0.highlightRatio) }, minScore: 0.25, minGap: 0.20) {
+            return (idx, .colorOrHighlight)
+        }
+
+        // Priority 4: Underline formatting (unique standout option)
+        if let idx = standoutOptionIndex(in: draft.options, score: { $0.underlineRatio }, minScore: 0.30, minGap: 0.25) {
+            return (idx, .underlineFormat)
+        }
+
+        // Priority 5: Bold formatting (unique standout option)
+        if let idx = standoutOptionIndex(in: draft.options, score: { $0.boldRatio }, minScore: 0.45, minGap: 0.30) {
+            return (idx, .boldFormat)
+        }
+
+        // Priority 6: Fallback to A (0) and flag for user notification
+        return (0, .defaultedToA)
+    }
+
+    private static func standoutOptionIndex(
+        in options: [DraftOption],
+        score: (DraftOption) -> Double,
+        minScore: Double,
+        minGap: Double
+    ) -> Int? {
+        guard options.count >= 2 else { return nil }
+        let scored = options.enumerated().map { ($0.offset, score($0.element)) }.sorted { $0.1 > $1.1 }
+        let best = scored[0]
+        let second = scored[1]
+        if best.1 >= minScore && (best.1 - second.1) >= minGap {
+            return best.0
+        }
+        return nil
+    }
+
+    // MARK: - Helpers
+
+    private static func isValidStandardOptionTransition(letter: String, existingCount: Int, hasLeadingMarker: Bool) -> Bool {
+        let map = ["A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "F": 5]
+        guard let idx = map[letter] else { return false }
+        if hasLeadingMarker { return true }
+        if existingCount == 0 {
+            return idx == 0
+        }
+        return idx == existingCount || idx == existingCount - 1 || (idx <= 5 && idx > 0 && existingCount <= 5)
+    }
+
+    private static func splitInlineOptionsIfNeeded(_ line: ExtractedLine) -> [ExtractedLine] {
+        let text = line.text
+        // Only split if line starts with A. and contains separated B. (e.g., "A. 10   B. 20   C. 30   D. 40")
+        let pattern = #"(?=\s{2,}(?:[xX*]\s+)?[B-Db-d]\s*[.)]\s+)"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [line] }
+        let ns = text as NSString
+        let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [line] }
+
+        // Confirm line starts with an option A
+        guard capture(standardOptionRegex, in: text.trimmingCharacters(in: .whitespaces)) != nil else {
+            return [line]
+        }
+
+        var parts: [ExtractedLine] = []
+        var lastLoc = 0
+        for m in matches {
+            let chunk = ns.substring(with: NSRange(location: lastLoc, length: m.range.location - lastLoc))
+                .trimmingCharacters(in: .whitespaces)
+            if !chunk.isEmpty {
+                var sub = line
+                sub.text = chunk
+                sub.imageFilenames = parts.isEmpty ? line.imageFilenames : []
+                parts.append(sub)
+            }
+            lastLoc = m.range.location
+        }
+        let tail = ns.substring(from: lastLoc).trimmingCharacters(in: .whitespaces)
+        if !tail.isEmpty {
+            var sub = line
+            sub.text = tail
+            sub.imageFilenames = []
+            parts.append(sub)
+        }
+        return parts.isEmpty ? [line] : parts
+    }
+
+    private static func extractTrailingAnswerKey(
+        from lines: [ExtractedLine],
+        keyMap: inout [Int: Int]
+    ) -> [ExtractedLine] {
+        // Look in the last 25% of document for a standalone "ĐÁP ÁN" header followed by compact pairs like "1.A 2.B 3.C"
+        let startSearch = max(0, lines.count * 3 / 4)
+        var headerIdx: Int? = nil
+        let keyHeader = regex(#"^(?:BẢNG\s*)?ĐÁP\s*ÁN(?:\s*THAM\s*KHẢO|\s*CHÍNH\s*THỨC)?\s*:?\s*$"#, options: [.caseInsensitive])
+
+        for i in startSearch..<lines.count {
+            let t = lines[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if matches(keyHeader, in: t) {
+                headerIdx = i
+                break
+            }
+        }
+        guard let cutIdx = headerIdx else { return lines }
+
+        var foundPairs: [Int: Int] = [:]
+        for i in (cutIdx + 1)..<lines.count {
+            let t = lines[i].text
+            let ns = t as NSString
+            let allMatches = trailingKeyPairRegex.matches(in: t, range: NSRange(location: 0, length: ns.length))
+            for m in allMatches {
+                if let qNum = Int(ns.substring(with: m.range(at: 1))),
+                   let ansIdx = answerTokenToIndex(ns.substring(with: m.range(at: 2))) {
+                    foundPairs[qNum] = ansIdx
+                }
+            }
+        }
+
+        if foundPairs.count >= 3 {
+            keyMap = foundPairs
+            return Array(lines.prefix(cutIdx))
+        }
+        return lines
+    }
+
+    private static func cleanVBText(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip VB line continuation syntax: & vbCrLf & _, & vbCrLf, & _
+        let vbTrail = regex(#"\s*&\s*(?:vbCrLf|vbNewLine|vbLf|Chr\(13\))(?:\s*&\s*_)?\s*$"#, options: [.caseInsensitive])
+        s = vbTrail.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "")
+        let underTrail = regex(#"\s*&\s*_\s*$"#)
+        s = underTrail.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "")
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        s = cleanOuterQuotes(s)
+        return s
+    }
+
+    private static func cleanOuterQuotes(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quotePairs: [(Character, Character)] = [
+            ("\"", "\""),
+            ("\u{201C}", "\u{201D}"),
+            ("\u{201C}", "\""),
+            ("\"", "\u{201D}")
+        ]
+        for (openQ, closeQ) in quotePairs {
+            if s.first == openQ && s.last == closeQ && s.count >= 2 {
+                s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        // Also strip stray unbalanced single leading/trailing quote from broken VB dumps like: “Là hình thức tấn công...
+        if (s.first == "\"" || s.first == "\u{201C}") && !s.dropFirst().contains("\"") && !s.dropFirst().contains("\u{201D}") {
+            s = String(s.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if (s.last == "\"" || s.last == "\u{201D}") && !s.dropLast().contains("\"") && !s.dropLast().contains("\u{201C}") {
+            s = String(s.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s
+    }
+
+    private static func looksLikeQuestionOrOption(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return matches(cauQuestionRegex, in: t)
+            || matches(vbQuestionRegex, in: t)
+            || matches(vbOptionRegex, in: t)
+            || matches(standardOptionRegex, in: t)
+    }
+
+    private static func answerTokenToIndex(_ token: String) -> Int? {
+        let upper = token.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch upper {
+        case "A", "1": return 0
+        case "B", "2": return 1
+        case "C", "3": return 2
+        case "D", "4": return 3
+        case "E", "5": return 4
+        case "F", "6": return 5
+        default: return nil
+        }
+    }
+
+    private static func matches(_ re: NSRegularExpression, in text: String) -> Bool {
+        let ns = text as NSString
+        return re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    private static func capture(_ re: NSRegularExpression, in text: String) -> [String]? {
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        var results: [String] = []
+        for i in 1..<m.numberOfRanges {
+            let r = m.range(at: i)
+            if r.location != NSNotFound {
+                results.append(ns.substring(with: r))
+            } else {
+                results.append("")
+            }
+        }
+        return results
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Parser\TCVN3Converter.swift =====
+import Foundation
+
+/// Auto-detects and converts legacy Vietnamese TCVN3 (ABC / .VnTime) encoded text to clean Unicode.
+enum TCVN3Converter {
+    private static let map: [Unicode.Scalar: Character] = [
+        // Lowercase a / ă / â
+        "\u{00B5}": "à", "\u{00B8}": "á", "\u{00B6}": "ả", "\u{00B7}": "ã", "\u{00B9}": "ạ",
+        "\u{00A8}": "ă", "\u{00BB}": "ằ", "\u{00BE}": "ắ", "\u{00BC}": "ẳ", "\u{00BD}": "ẵ", "\u{00C6}": "ặ",
+        "\u{00A9}": "â", "\u{00C7}": "ầ", "\u{00CA}": "ấ", "\u{00C8}": "ẩ", "\u{00C9}": "ẫ", "\u{00CB}": "ậ",
+        // đ / Đ
+        "\u{00AE}": "đ", "\u{00A7}": "Đ",
+        // e / ê
+        "\u{00CC}": "è", "\u{00D0}": "é", "\u{00CE}": "ẻ", "\u{00CF}": "ẽ", "\u{00D1}": "ẹ",
+        "\u{00AA}": "ê", "\u{00D2}": "ề", "\u{00D5}": "ế", "\u{00D3}": "ể", "\u{00D4}": "ễ", "\u{00D6}": "ệ",
+        // i
+        "\u{00D7}": "ì", "\u{00DD}": "í", "\u{00D8}": "ỉ", "\u{00DC}": "ĩ", "\u{00DE}": "ị",
+        // o / ô / ơ
+        "\u{00DF}": "ò", "\u{00E3}": "ó", "\u{00E1}": "ỏ", "\u{00E2}": "õ", "\u{00E4}": "ọ",
+        "\u{00AB}": "ô", "\u{00E5}": "ồ", "\u{00E8}": "ố", "\u{00E6}": "ổ", "\u{00E7}": "ỗ", "\u{00E9}": "ộ",
+        "\u{00AC}": "ơ", "\u{00EA}": "ờ", "\u{00ED}": "ớ", "\u{00EB}": "ở", "\u{00EC}": "ỡ", "\u{00EE}": "ợ",
+        // u / ư
+        "\u{00EF}": "ù", "\u{00F3}": "ú", "\u{00F1}": "ủ", "\u{00F2}": "ũ", "\u{00F4}": "ụ",
+        "\u{00AD}": "ư", "\u{00F5}": "ừ", "\u{00F8}": "ứ", "\u{00F6}": "ử", "\u{00F7}": "ữ", "\u{00F9}": "ự",
+        // y
+        "\u{00FA}": "ỳ", "\u{00FD}": "ý", "\u{00FB}": "ỷ", "\u{00FC}": "ỹ", "\u{00FE}": "ỵ",
+        // Uppercase TCVN3
+        "\u{00A1}": "Ă", "\u{00A2}": "Â", "\u{00A3}": "Ê", "\u{00A4}": "Ô", "\u{00A5}": "Ơ", "\u{00A6}": "Ư"
+    ]
+
+    // Distinctive TCVN3 markers that rarely/never appear inside normal Unicode Vietnamese text
+    private static let strongIndicators: Set<Unicode.Scalar> = [
+        "\u{00B5}", "\u{00B6}", "\u{00B7}", "\u{00B8}", "\u{00B9}",
+        "\u{00A8}", "\u{00A9}", "\u{00AA}", "\u{00AB}", "\u{00AC}", "\u{00AE}", "\u{00A7}",
+        "\u{00BB}", "\u{00BC}", "\u{00BD}", "\u{00BE}", "\u{00C6}", "\u{00C7}", "\u{00C8}",
+        "\u{00C9}", "\u{00CA}", "\u{00CB}", "\u{00CC}", "\u{00CE}", "\u{00CF}", "\u{00D0}",
+        "\u{00D1}", "\u{00D2}", "\u{00D3}", "\u{00D4}", "\u{00D5}", "\u{00D6}", "\u{00D7}",
+        "\u{00D8}", "\u{00DC}", "\u{00DD}", "\u{00DE}", "\u{00DF}", "\u{00E5}", "\u{00E6}",
+        "\u{00E7}", "\u{00EE}", "\u{00EF}", "\u{00F1}", "\u{00F5}", "\u{00F6}", "\u{00F7}",
+        "\u{00F8}", "\u{00FB}", "\u{00FC}", "\u{00FE}"
+    ]
+
+    static func looksLikeTCVN3(_ text: String) -> Bool {
+        var unicodeVietnameseCount = 0
+        var indicatorCount = 0
+
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            // Vietnamese Extended Additional range (ạ ả ấ ầ ... ỵ) + ă đ ơ ư
+            if (v >= 0x1EA0 && v <= 0x1EF9) || v == 0x0102 || v == 0x0103 || v == 0x0110 || v == 0x0111 || v == 0x01A0 || v == 0x01A1 || v == 0x01AF || v == 0x01B0 {
+                unicodeVietnameseCount += 1
+            } else if strongIndicators.contains(scalar) {
+                indicatorCount += 1
+            }
+        }
+
+        // If already has significant genuine Unicode Vietnamese, do not convert unless indicator dominates
+        if unicodeVietnameseCount >= 2 && indicatorCount <= unicodeVietnameseCount {
+            return false
+        }
+        return indicatorCount >= 2 || (indicatorCount == 1 && unicodeVietnameseCount == 0 && containsTCVN3WordPattern(text))
+    }
+
+    private static func containsTCVN3WordPattern(_ text: String) -> Bool {
+        // Common short TCVN3 syllables like "lµ", "m·", "râ", "b¶n", "cña", "®ã", "nµo"
+        let patterns = ["l\u{00B5}", "m\u{00B7}", "b\u{00B6}", "c\u{00F1}", "\u{00AE}\u{00E3}", "n\u{00B5}", "v\u{00B5}", "t\u{00F5}", "®­", "®-"]
+        return patterns.contains { text.contains($0) }
+    }
+
+    static func convertIfNeeded(_ text: String) -> (String, Bool) {
+        guard looksLikeTCVN3(text) else {
+            return (text, false)
+        }
+        var pre = text
+        // Fix common PDF hyphenation where TCVN3 U+00AD ("ư") was exported as ASCII "-"
+        pre = pre.replacingOccurrences(of: "\u{00AE}-\u{00EE}c", with: "\u{00AE}\u{00AD}\u{00EE}c") // được
+        pre = pre.replacingOccurrences(of: "ng-\u{00EA}i", with: "ng\u{00AD}\u{00EA}i")          // người
+        pre = pre.replacingOccurrences(of: "ch-\u{00AC}ng", with: "ch\u{00AD}\u{00AC}ng")        // chương
+        pre = pre.replacingOccurrences(of: "tr-\u{00AC}\u{00EA}ng", with: "tr\u{00AD}\u{00EA}ng") // trường
+        pre = pre.replacingOccurrences(of: "\u{00AE}-\u{00EA}ng", with: "\u{00AE}\u{00AD}\u{00EA}ng") // đường
+        pre = pre.replacingOccurrences(of: "th-\u{00AC}\u{00EA}ng", with: "th\u{00AD}\u{00EA}ng") // thường
+        pre = pre.replacingOccurrences(of: "th- \u{00AE}i\u{00D6}n", with: "th\u{00AD} \u{00AE}i\u{00D6}n") // thư điện
+        pre = pre.replacingOccurrences(of: "nh\u{00AD}\u{00AC}", with: "nh\u{00AD}")             // như typo
+
+        var result = ""
+        result.reserveCapacity(pre.count)
+        for scalar in pre.unicodeScalars {
+            if let mapped = map[scalar] {
+                result.append(mapped)
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return (result, true)
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Storage\QuizStorage.swift =====
+import Foundation
+import UIKit
+
+@MainActor
+final class QuizStorage: ObservableObject {
+    static let shared = QuizStorage()
+
+    @Published var decks: [QuizDeck] = []
+    @Published var history: [QuizHistoryRecord] = []
+
+    private let fileManager = FileManager.default
+    private let imageCache = NSCache<NSString, UIImage>()
+
+    private var baseDirectory: URL {
+        let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("QuizCraftData", isDirectory: true)
+        if !fileManager.fileExists(atPath: dir.path) {
+            try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private var imagesDirectory: URL {
+        let dir = baseDirectory.appendingPathComponent("images", isDirectory: true)
+        if !fileManager.fileExists(atPath: dir.path) {
+            try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private var decksFileURL: URL {
+        baseDirectory.appendingPathComponent("decks.json")
+    }
+
+    private var historyFileURL: URL {
+        baseDirectory.appendingPathComponent("history.json")
+    }
+
+    init() {
+        loadAll()
+    }
+
+    func loadAll() {
+        if let data = try? Data(contentsOf: decksFileURL),
+           let decoded = try? JSONDecoder().decode([QuizDeck].self, from: data) {
+            self.decks = decoded
+        }
+        if let data = try? Data(contentsOf: historyFileURL),
+           let decoded = try? JSONDecoder().decode([QuizHistoryRecord].self, from: data) {
+            self.history = decoded
+        }
+    }
+
+    func saveDecks() {
+        if let data = try? JSONEncoder().encode(decks) {
+            try? data.write(to: decksFileURL, options: [.atomic])
+        }
+    }
+
+    func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            try? data.write(to: historyFileURL, options: [.atomic])
+        }
+    }
+
+    func addDeck(_ deck: QuizDeck) {
+        decks.insert(deck, at: 0)
+        saveDecks()
+    }
+
+    func updateDeck(_ deck: QuizDeck) {
+        if let idx = decks.firstIndex(where: { $0.id == deck.id }) {
+            decks[idx] = deck
+            saveDecks()
+        }
+    }
+
+    func deleteDeck(_ deck: QuizDeck) {
+        for q in deck.questions {
+            for img in q.imageFilenames {
+                deleteImage(named: img)
+            }
+            for opt in q.options {
+                if let img = opt.imageFilename {
+                    deleteImage(named: img)
+                }
+            }
+        }
+        decks.removeAll { $0.id == deck.id }
+        saveDecks()
+    }
+
+    func addHistoryRecord(_ record: QuizHistoryRecord) {
+        history.insert(record, at: 0)
+        if history.count > 100 {
+            history = Array(history.prefix(100))
+        }
+        saveHistory()
+    }
+
+    nonisolated static func saveImageDataToDisk(_ data: Data, preferredExtension: String = "png") -> String? {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("QuizCraftData/images", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let ext = preferredExtension.isEmpty ? "png" : preferredExtension.lowercased()
+        let filename = "\(UUID().uuidString).\(ext)"
+        let url = dir.appendingPathComponent(filename)
+        do {
+            try data.write(to: url, options: [.atomic])
+            return filename
+        } catch {
+            return nil
+        }
+    }
+
+    func loadImage(named filename: String) -> UIImage? {
+        if let cached = imageCache.object(forKey: filename as NSString) {
+            return cached
+        }
+        let url = imagesDirectory.appendingPathComponent(filename)
+        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else {
+            return nil
+        }
+        imageCache.setObject(img, forKey: filename as NSString)
+        return img
+    }
+
+    func deleteImage(named filename: String) {
+        imageCache.removeObject(forKey: filename as NSString)
+        let url = imagesDirectory.appendingPathComponent(filename)
+        try? fileManager.removeItem(at: url)
+    }
+
+    func exportStandardizedText(for deck: QuizDeck) -> String {
+        var lines: [String] = []
+        lines.append("=== \(deck.title) ===")
+        lines.append("Tổng số câu: \(deck.questions.count) | Nguồn: \(deck.sourceFilename)")
+        lines.append("")
+        let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+        for (i, q) in deck.questions.enumerated() {
+            lines.append("Câu \(i + 1): \(q.prompt)")
+            if !q.imageFilenames.isEmpty {
+                lines.append("[Đính kèm \(q.imageFilenames.count) hình ảnh]")
+            }
+            for (oIdx, opt) in q.options.enumerated() {
+                let letter = oIdx < letters.count ? letters[oIdx] : "\(oIdx + 1)"
+                let mark = (oIdx == q.correctOptionIndex) ? "*" : ""
+                lines.append("\(mark)\(letter). \(opt.text)")
+            }
+            lines.append("Đáp án đúng: \(q.correctLetter)")
+            if let exp = q.explanation, !exp.isEmpty {
+                lines.append("Ghi chú: \(exp)")
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\BulkAnswerSheet.swift =====
+import SwiftUI
+
+struct BulkAnswerSheet: View {
+    @Binding var deck: QuizDeck
+    var onSave: (QuizDeck) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    enum BulkScope: String, CaseIterable, Identifiable {
+        case defaultedOnly = "Chỉ câu mặc định A / chưa có đáp án"
+        case allQuestions = "Tất cả câu hỏi trong đề"
+        case customRange = "Theo khoảng câu hỏi"
+
+        var id: String { rawValue }
+    }
+
+    @State private var scope: BulkScope = .defaultedOnly
+    @State private var selectedAnswerIndex: Int = 0
+    @State private var rangeStart: Int = 1
+    @State private var rangeEnd: Int = 1
+    @State private var clearReviewFlag: Bool = true
+
+    private let letters = ["A", "B", "C", "D"]
+
+    private var affectedCount: Int {
+        switch scope {
+        case .defaultedOnly:
+            return deck.questions.filter { $0.detectionMethod == .defaultedToA && $0.options.count >= 2 }.count
+        case .allQuestions:
+            return deck.questions.filter { $0.options.count >= 2 }.count
+        case .customRange:
+            let lo = max(1, min(rangeStart, rangeEnd))
+            let hi = min(deck.questions.count, max(rangeStart, rangeEnd))
+            guard lo <= hi else { return 0 }
+            return (lo...hi).filter { deck.questions[$0 - 1].options.count >= 2 }.count
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Phạm vi áp dụng") {
+                    Picker("Chọn nhóm câu", selection: $scope) {
+                        ForEach(BulkScope.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+
+                    if scope == .customRange && !deck.questions.isEmpty {
+                        Stepper("Từ câu: \(rangeStart)", value: $rangeStart, in: 1...max(1, deck.questions.count))
+                        Stepper("Đến câu: \(rangeEnd)", value: $rangeEnd, in: 1...max(1, deck.questions.count))
+                    }
+                }
+
+                Section("Chọn đáp án đúng mặc định hàng loạt") {
+                    HStack(spacing: 12) {
+                        ForEach(0..<4, id: \.self) { idx in
+                            Button {
+                                selectedAnswerIndex = idx
+                            } label: {
+                                Text(letters[idx])
+                                    .font(.title2.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .background(selectedAnswerIndex == idx ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+                                    .foregroundColor(selectedAnswerIndex == idx ? .white : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .stroke(selectedAnswerIndex == idx ? Color.accentColor : Color(.separator), lineWidth: 1.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 6)
+
+                    Toggle("Đánh dấu đã kiểm tra xong (tắt cảnh báo)", isOn: $clearReviewFlag)
+                }
+
+                Section {
+                    HStack {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundColor(.accentColor)
+                        Text("Sẽ cập nhật đáp án đúng thành **\(letters[selectedAnswerIndex])** cho **\(affectedCount)** câu hỏi.")
+                            .font(.subheadline)
+                    }
+                }
+            }
+            .navigationTitle("Chỉnh đáp án hàng loạt")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                rangeStart = 1
+                rangeEnd = max(1, deck.questions.count)
+                if deck.defaultedToACount == 0 {
+                    scope = .allQuestions
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Áp dụng") {
+                        applyBulkUpdate()
+                        dismiss()
+                    }
+                    .bold()
+                    .disabled(affectedCount == 0)
+                }
+            }
+        }
+    }
+
+    private func applyBulkUpdate() {
+        var updated = deck
+        let lo = max(1, min(rangeStart, rangeEnd))
+        let hi = min(updated.questions.count, max(rangeStart, rangeEnd))
+
+        for i in updated.questions.indices {
+            guard updated.questions[i].options.count >= 2 else { continue }
+            let shouldUpdate: Bool
+            switch scope {
+            case .defaultedOnly:
+                shouldUpdate = updated.questions[i].detectionMethod == .defaultedToA
+            case .allQuestions:
+                shouldUpdate = true
+            case .customRange:
+                let oneBased = i + 1
+                shouldUpdate = (oneBased >= lo && oneBased <= hi)
+            }
+
+            if shouldUpdate {
+                let safeIdx = min(selectedAnswerIndex, updated.questions[i].options.count - 1)
+                updated.questions[i].correctOptionIndex = safeIdx
+                updated.questions[i].detectionMethod = .manualEdit
+                if clearReviewFlag {
+                    updated.questions[i].needsReview = false
+                    updated.questions[i].warningMessage = nil
+                }
+            }
+        }
+
+        deck = updated
+        onSave(updated)
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\DeckDetailView.swift =====
+import SwiftUI
+
+struct DeckDetailView: View {
+    let deckId: UUID
+
+    @EnvironmentObject var storage: QuizStorage
+
+    enum QuestionFilter: String, CaseIterable, Identifiable {
+        case all = "Tất cả"
+        case needsReview = "Cần kiểm tra"
+        case withImages = "Có hình ảnh"
+
+        var id: String { rawValue }
+    }
+
+    @State private var filter: QuestionFilter = .all
+    @State private var searchText: String = ""
+    @State private var showQuizSetup: Bool = false
+    @State private var activeSessionConfig: QuizSessionConfig? = nil
+    @State private var showBulkSheet: Bool = false
+    @State private var editingQuestionPair: (index: Int, question: QuizQuestion)? = nil
+    @State private var showEditTitleAlert: Bool = false
+    @State private var draftTitle: String = ""
+
+    private var deckBinding: Binding<QuizDeck>? {
+        guard let idx = storage.decks.firstIndex(where: { $0.id == deckId }) else {
+            return nil
+        }
+        return $storage.decks[idx]
+    }
+
+    private var currentDeck: QuizDeck? {
+        storage.decks.first(where: { $0.id == deckId })
+    }
+
+    private let letters = ["A", "B", "C", "D", "E", "F"]
+
+    var body: some View {
+        Group {
+            if let deck = currentDeck {
+                mainContent(deck: deck)
+            } else {
+                Text("Không tìm thấy đề thi.")
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func mainContent(deck: QuizDeck) -> some View {
+        let filteredQuestions = computeFiltered(deck: deck)
+
+        ScrollView {
+            VStack(spacing: 14) {
+                // Header Summary & Primary Start CTA
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label(deck.sourceType, systemImage: deck.sourceType == "PDF" ? "doc.richtext" : "doc.text")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.14))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+
+                        Text("\(deck.questions.count) câu")
+                            .font(.caption.bold())
+                            .foregroundColor(.secondary)
+
+                        if deck.imageQuestionCount > 0 {
+                            Label("\(deck.imageQuestionCount) ảnh", systemImage: "photo")
+                                .font(.caption.bold())
+                                .foregroundColor(.purple)
+                        }
+
+                        Spacer()
+                    }
+
+                    Button {
+                        showQuizSetup = true
+                    } label: {
+                        Label("Bắt đầu làm bài kiểm tra", systemImage: "play.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(deck.questions.filter { $0.options.count >= 2 }.isEmpty)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            showBulkSheet = true
+                        } label: {
+                            Label("Chỉnh hàng loạt A/B/C/D", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+
+                        ShareLink(
+                            item: storage.exportStandardizedText(for: deck),
+                            subject: Text(deck.title)
+                        ) {
+                            Label("Xuất chuẩn hóa", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding()
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                // Mandatory Warning Banner when questions defaulted to A
+                if deck.defaultedToACount > 0 {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                            .font(.title3)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Có \(deck.defaultedToACount) câu chưa rõ đáp án → đang mặc định là A")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.orange)
+                            Text("Bạn có thể chạm trực tiếp nút A/B/C/D trên từng câu hoặc bấm \"Chỉnh hàng loạt\" để đặt đáp án mặc định.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding()
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(Color.orange.opacity(0.4), lineWidth: 1)
+                    )
+                }
+
+                // Filter bar
+                Picker("Bộ lọc", selection: $filter) {
+                    Text("Tất cả (\(deck.questions.count))").tag(QuestionFilter.all)
+                    Text("Cần ktra (\(deck.needsReviewCount))").tag(QuestionFilter.needsReview)
+                    Text("Có ảnh (\(deck.imageQuestionCount))").tag(QuestionFilter.withImages)
+                }
+                .pickerStyle(.segmented)
+
+                // Question list
+                if filteredQuestions.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.title)
+                            .foregroundColor(.secondary)
+                        Text("Không có câu hỏi nào phù hợp bộ lọc.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 40)
+                } else {
+                    LazyVStack(spacing: 12) {
+                        ForEach(filteredQuestions, id: \.1.id) { originalIdx, q in
+                            questionCard(deck: deck, index: originalIdx, question: q)
+                        }
+                    }
+                }
+            }
+            .padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(deck.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, prompt: "Tìm câu hỏi hoặc đáp án...")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        showBulkSheet = true
+                    } label: {
+                        Label("Chỉnh đáp án hàng loạt A/B/C/D", systemImage: "slider.horizontal.3")
+                    }
+                    Button {
+                        draftTitle = deck.title
+                        showEditTitleAlert = true
+                    } label: {
+                        Label("Đổi tên bộ đề", systemImage: "pencil")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .sheet(isPresented: $showQuizSetup) {
+            QuizSetupSheet(deck: deck) { cfg in
+                activeSessionConfig = cfg
+            }
+        }
+        .sheet(isPresented: $showBulkSheet) {
+            if let binding = deckBinding {
+                BulkAnswerSheet(deck: binding) { updated in
+                    storage.updateDeck(updated)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { editingQuestionPair != nil },
+            set: { if !$0 { editingQuestionPair = nil } }
+        )) {
+            if let pair = editingQuestionPair {
+                QuestionEditorSheet(question: pair.question, questionIndex: pair.index) { updatedQ in
+                    var updatedDeck = deck
+                    if pair.index < updatedDeck.questions.count {
+                        updatedDeck.questions[pair.index] = updatedQ
+                        storage.updateDeck(updatedDeck)
+                    }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { activeSessionConfig != nil },
+            set: { if !$0 { activeSessionConfig = nil } }
+        )) {
+            if let cfg = activeSessionConfig {
+                QuizRunnerView(deck: deck, config: cfg)
+            }
+        }
+        .alert("Đổi tên bộ đề", isPresented: $showEditTitleAlert) {
+            TextField("Tên bộ đề", text: $draftTitle)
+            Button("Hủy", role: .cancel) {}
+            Button("Lưu") {
+                let clean = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    var updated = deck
+                    updated.title = clean
+                    storage.updateDeck(updated)
+                }
+            }
+        }
+    }
+
+    private func computeFiltered(deck: QuizDeck) -> [(Int, QuizQuestion)] {
+        let indexed = deck.questions.enumerated().map { ($0.offset, $0.element) }
+        let byFilter: [(Int, QuizQuestion)]
+        switch filter {
+        case .all:
+            byFilter = indexed
+        case .needsReview:
+            byFilter = indexed.filter { $0.1.needsReview || $0.1.detectionMethod == .defaultedToA }
+        case .withImages:
+            byFilter = indexed.filter { !$0.1.imageFilenames.isEmpty || $0.1.options.contains { $0.imageFilename != nil } }
+        }
+
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return byFilter }
+        return byFilter.filter { _, q in
+            q.prompt.lowercased().contains(query) || q.options.contains { $0.text.lowercased().contains(query) }
+        }
+    }
+
+    private func questionCard(deck: QuizDeck, index: Int, question: QuizQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Card top bar
+            HStack(spacing: 8) {
+                Text("Câu \(index + 1)")
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.14))
+                    .foregroundColor(.accentColor)
+                    .clipShape(Capsule())
+
+                Text(question.detectionMethod.displayName)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(question.detectionMethod == .defaultedToA ? Color.orange.opacity(0.18) : Color.green.opacity(0.14))
+                    .foregroundColor(question.detectionMethod == .defaultedToA ? .orange : .green)
+                    .clipShape(Capsule())
+
+                Spacer()
+
+                Button {
+                    editingQuestionPair = (index, question)
+                } label: {
+                    Image(systemName: "pencil.circle.fill")
+                        .font(.title3)
+                        .foregroundColor(.accentColor)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let warn = question.warningMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.caption)
+                    Text(warn)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+
+            Text(question.prompt)
+                .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(question.imageFilenames, id: \.self) { img in
+                QuizImageThumbnail(filename: img, maxHeight: 200)
+            }
+
+            // Options list
+            VStack(spacing: 6) {
+                ForEach(question.options.indices, id: \.self) { optIdx in
+                    let opt = question.options[optIdx]
+                    let isCorrect = optIdx == question.correctOptionIndex
+
+                    Button {
+                        quickSetAnswer(deck: deck, questionIndex: index, answerIndex: optIdx)
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("\(opt.label).")
+                                .font(.subheadline.bold())
+                                .foregroundColor(isCorrect ? .green : .secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(opt.text.isEmpty ? "(Trống)" : opt.text)
+                                    .font(.subheadline)
+                                    .foregroundColor(.primary)
+                                    .multilineTextAlignment(.leading)
+                                if let optImg = opt.imageFilename {
+                                    QuizImageThumbnail(filename: optImg, maxHeight: 110)
+                                }
+                            }
+                            Spacer()
+                            if isCorrect {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(.green)
+                            }
+                        }
+                        .padding(9)
+                        .background(isCorrect ? Color.green.opacity(0.12) : Color(.tertiarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(isCorrect ? Color.green.opacity(0.6) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let exp = question.explanation, !exp.isEmpty {
+                Text(exp)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.yellow.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func quickSetAnswer(deck: QuizDeck, questionIndex: Int, answerIndex: Int) {
+        var updated = deck
+        guard questionIndex < updated.questions.count else { return }
+        updated.questions[questionIndex].correctOptionIndex = answerIndex
+        updated.questions[questionIndex].detectionMethod = .manualEdit
+        updated.questions[questionIndex].needsReview = false
+        updated.questions[questionIndex].warningMessage = nil
+        storage.updateDeck(updated)
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\HomeView.swift =====
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct HomeView: View {
+    @EnvironmentObject var storage: QuizStorage
+
+    @State private var showFileImporter = false
+    @State private var isImporting = false
+    @State private var importErrorMessage: String? = nil
+    @State private var newlyImportedDeckId: UUID? = nil
+    @State private var showImportReport = false
+    @State private var navigationPath = NavigationPath()
+
+    private static var supportedTypes: [UTType] {
+        var types: [UTType] = [.pdf, .plainText]
+        if let docx = UTType(filenameExtension: "docx") {
+            types.append(docx)
+        }
+        return types
+    }
+
+    var body: some View {
+        TabView {
+            libraryTab
+                .tabItem {
+                    Label("Kho đề thi", systemImage: "books.vertical.fill")
+                }
+
+            historyTab
+                .tabItem {
+                    Label("Lịch sử", systemImage: "clock.arrow.circlepath")
+                }
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: Self.supportedTypes,
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    handleImport(url: url)
+                }
+            case .failure(let error):
+                importErrorMessage = error.localizedDescription
+            }
+        }
+        .onOpenURL { url in
+            handleImport(url: url)
+        }
+        .overlay {
+            if isImporting {
+                ZStack {
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .scaleEffect(1.3)
+                        Text("Đang đọc & chuẩn hóa tệp...")
+                            .font(.headline)
+                        Text("Trích xuất câu hỏi, hình ảnh và đáp án")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(24)
+                    .background(.regularMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                }
+            }
+        }
+        .sheet(isPresented: $showImportReport) {
+            if let id = newlyImportedDeckId,
+               let idx = storage.decks.firstIndex(where: { $0.id == id }) {
+                ImportReportSheet(
+                    deck: $storage.decks[idx],
+                    onSave: { updated in
+                        storage.updateDeck(updated)
+                    },
+                    onOpenDeck: {
+                        navigationPath.append(id)
+                    }
+                )
+            }
+        }
+        .alert("Lỗi nhập tệp", isPresented: Binding(
+            get: { importErrorMessage != nil },
+            set: { if !$0 { importErrorMessage = nil } }
+        )) {
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            Text(importErrorMessage ?? "")
+        }
+    }
+
+    private var libraryTab: some View {
+        NavigationStack(path: $navigationPath) {
+            Group {
+                if storage.decks.isEmpty {
+                    emptyLibraryView
+                } else {
+                    List {
+                        Section {
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "doc.badge.plus")
+                                        .font(.title2)
+                                        .foregroundColor(.white)
+                                        .frame(width: 44, height: 44)
+                                        .background(Color.accentColor)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Nhập đề từ Word (.docx) hoặc PDF")
+                                            .font(.headline)
+                                            .foregroundColor(.primary)
+                                        Text("Tự chuẩn hóa, giữ hình ảnh, lọc đáp án & báo lỗi")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+
+                        Section("Bộ đề đã chuẩn hóa (\(storage.decks.count))") {
+                            ForEach(storage.decks) { deck in
+                                NavigationLink(value: deck.id) {
+                                    deckRow(deck)
+                                }
+                            }
+                            .onDelete { offsets in
+                                for idx in offsets {
+                                    storage.deleteDeck(storage.decks[idx])
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("QuizCraft")
+            .navigationDestination(for: UUID.self) { deckId in
+                DeckDetailView(deckId: deckId)
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("Nhập tệp", systemImage: "plus.circle.fill")
+                            .font(.headline)
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyLibraryView: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.system(size: 62))
+                .foregroundColor(.accentColor)
+
+            Text("Chưa có bộ đề nào")
+                .font(.title2.bold())
+
+            Text("Nhập file Word (.docx) hoặc PDF bất kỳ — kể cả file có hình ảnh, file bị lỗi định dạng HA/TA/DA hay lỗi font TCVN3. Ứng dụng sẽ tự động chuẩn hóa về 1 dạng trắc nghiệm duy nhất để bạn ôn thi như Azota.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("Chọn file Word / PDF ngay", systemImage: "plus.circle.fill")
+                    .font(.headline)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.borderedProminent)
+            .padding(.top, 6)
+        }
+        .padding()
+    }
+
+    private func deckRow(_ deck: QuizDeck) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(deck.title)
+                    .font(.headline)
+                    .lineLimit(2)
+                Spacer()
+                Text(deck.sourceType)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(deck.sourceType == "PDF" ? Color.red.opacity(0.14) : Color.blue.opacity(0.14))
+                    .foregroundColor(deck.sourceType == "PDF" ? .red : .blue)
+                    .clipShape(Capsule())
+            }
+
+            HStack(spacing: 12) {
+                Label("\(deck.questions.count) câu", systemImage: "list.bullet")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                if deck.imageQuestionCount > 0 {
+                    Label("\(deck.imageQuestionCount) ảnh", systemImage: "photo")
+                        .font(.caption)
+                        .foregroundColor(.purple)
+                }
+
+                if deck.defaultedToACount > 0 {
+                    Label("\(deck.defaultedToACount) mặc định A", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.bold())
+                        .foregroundColor(.orange)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var historyTab: some View {
+        NavigationStack {
+            Group {
+                if storage.history.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "chart.bar.doc.horizontal")
+                            .font(.system(size: 52))
+                            .foregroundColor(.secondary)
+                        Text("Chưa có lịch sử làm bài")
+                            .font(.headline)
+                        Text("Hoàn thành một bài kiểm tra để xem điểm số và tiến độ ôn tập tại đây.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+                } else {
+                    List {
+                        ForEach(storage.history) { rec in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(rec.deckTitle)
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                    Text("\(rec.correctCount)/\(rec.totalCount) câu đúng • \(formatDuration(rec.durationSeconds))")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                    Text(rec.completedAt, style: .date)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Text(String(format: "%.1f đ", rec.scoreOutOf10))
+                                    .font(.title3.bold())
+                                    .foregroundColor(rec.scoreOutOf10 >= 8 ? .green : (rec.scoreOutOf10 >= 5 ? .orange : .red))
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Lịch sử làm bài")
+        }
+    }
+
+    private func handleImport(url: URL) {
+        isImporting = true
+        Task {
+            do {
+                let deck = try await DocumentImporter.importFile(from: url)
+                await MainActor.run {
+                    storage.addDeck(deck)
+                    isImporting = false
+                    newlyImportedDeckId = deck.id
+                    showImportReport = true
+                }
+            } catch {
+                await MainActor.run {
+                    isImporting = false
+                    importErrorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func formatDuration(_ secs: Int) -> String {
+        let m = secs / 60
+        let s = secs % 60
+        return "\(m)p \(s)s"
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\ImportReportSheet.swift =====
+import SwiftUI
+
+struct ImportReportSheet: View {
+    @Binding var deck: QuizDeck
+    var onSave: (QuizDeck) -> Void
+    var onOpenDeck: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var showBulkEdit = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Header Summary Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Image(systemName: deck.defaultedToACount > 0 ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                                .font(.largeTitle)
+                                .foregroundColor(deck.defaultedToACount > 0 ? .orange : .green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Đã chuẩn hóa tệp thành công")
+                                    .font(.headline)
+                                Text(deck.sourceFilename)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Divider()
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            statTile(title: "Tổng câu hỏi", value: "\(deck.questions.count)", color: .accentColor)
+                            statTile(title: "Câu có hình ảnh", value: "\(deck.imageQuestionCount)", color: .purple)
+                            statTile(
+                                title: "Nhận diện đáp án",
+                                value: "\(deck.questions.count - deck.defaultedToACount)",
+                                color: .green
+                            )
+                            statTile(
+                                title: "Mặc định A ⚠️",
+                                value: "\(deck.defaultedToACount)",
+                                color: deck.defaultedToACount > 0 ? .orange : .secondary
+                            )
+                        }
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    // Mandatory Alert Box if any question defaulted to A
+                    if deck.defaultedToACount > 0 {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Báo cáo: Không tìm thấy đáp án đúng ở \(deck.defaultedToACount) câu", systemImage: "bell.badge.fill")
+                                .font(.headline)
+                                .foregroundColor(.orange)
+
+                            Text("Những câu này không có chữ in đậm, tô màu, dấu X, dấu * hay dòng \"Đáp án đúng\". Hệ thống đã **mặc định đáp án đúng là A** theo yêu cầu của bạn.")
+                                .font(.subheadline)
+                                .foregroundColor(.primary)
+
+                            Button {
+                                showBulkEdit = true
+                            } label: {
+                                Label("Chỉnh đáp án hàng loạt (A / B / C / D)", systemImage: "slider.horizontal.3")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                        }
+                        .padding()
+                        .background(Color.orange.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16)
+                                .stroke(Color.orange.opacity(0.45), lineWidth: 1.2)
+                        )
+                    }
+
+                    // Detailed Warnings Log
+                    if !deck.importWarnings.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Chi tiết quá trình chuẩn hóa")
+                                .font(.headline)
+                            ForEach(deck.importWarnings, id: \.self) { warn in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "info.circle.fill")
+                                        .foregroundColor(.accentColor)
+                                        .padding(.top, 2)
+                                    Text(warn)
+                                        .font(.footnote)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        .padding()
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    }
+
+                    // Primary Actions
+                    VStack(spacing: 10) {
+                        Button {
+                            dismiss()
+                            onOpenDeck()
+                        } label: {
+                            Text("Mở đề để kiểm tra & làm bài")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("Đóng") {
+                            dismiss()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                    }
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Báo cáo nhập đề")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showBulkEdit) {
+                BulkAnswerSheet(deck: $deck, onSave: onSave)
+            }
+        }
+    }
+
+    private func statTile(title: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value)
+                .font(.title2.bold())
+                .foregroundColor(color)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\QuestionEditorSheet.swift =====
+import SwiftUI
+
+struct QuestionEditorSheet: View {
+    @State var question: QuizQuestion
+    let questionIndex: Int
+    var onSave: (QuizQuestion) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    private let letters = ["A", "B", "C", "D", "E", "F"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let warn = question.warningMessage {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text(warn)
+                                .font(.subheadline)
+                                .foregroundColor(.orange)
+                        }
+                    }
+                }
+
+                Section("Nội dung câu hỏi (Câu \(questionIndex + 1))") {
+                    TextEditor(text: $question.prompt)
+                        .frame(minHeight: 90)
+                }
+
+                if !question.imageFilenames.isEmpty {
+                    Section("Hình ảnh đính kèm (\(question.imageFilenames.count))") {
+                        ForEach(question.imageFilenames, id: \.self) { img in
+                            VStack(alignment: .trailing, spacing: 6) {
+                                QuizImageThumbnail(filename: img, maxHeight: 180)
+                                Button(role: .destructive) {
+                                    question.imageFilenames.removeAll { $0 == img }
+                                } label: {
+                                    Label("Xóa ảnh này", systemImage: "trash")
+                                        .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Các phương án trả lời (chạm vòng tròn để chọn đáp án đúng)") {
+                    ForEach(question.options.indices, id: \.self) { idx in
+                        let letter = idx < letters.count ? letters[idx] : "\(idx + 1)"
+                        HStack(alignment: .top, spacing: 10) {
+                            Button {
+                                question.correctOptionIndex = idx
+                                question.detectionMethod = .manualEdit
+                            } label: {
+                                Image(systemName: question.correctOptionIndex == idx ? "checkmark.circle.fill" : "circle")
+                                    .font(.title2)
+                                    .foregroundColor(question.correctOptionIndex == idx ? .green : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Đáp án \(letter)")
+                                    .font(.caption.bold())
+                                    .foregroundColor(question.correctOptionIndex == idx ? .green : .secondary)
+                                TextField("Nội dung đáp án \(letter)", text: $question.options[idx].text, axis: .vertical)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        question.options.remove(atOffsets: offsets)
+                        relabelOptions()
+                    }
+
+                    if question.options.count < 6 {
+                        Button {
+                            let nextLabel = question.options.count < letters.count ? letters[question.options.count] : "\(question.options.count + 1)"
+                            question.options.append(QuizOption(label: nextLabel, text: ""))
+                        } label: {
+                            Label("Thêm phương án", systemImage: "plus.circle.fill")
+                        }
+                    }
+                }
+
+                Section("Giải thích / Ghi chú (tùy chọn)") {
+                    TextField(
+                        "Nhập giải thích sau khi trả lời...",
+                        text: Binding(
+                            get: { question.explanation ?? "" },
+                            set: { question.explanation = $0.isEmpty ? nil : $0 }
+                        ),
+                        axis: .vertical
+                    )
+                    .lineLimit(2...5)
+                }
+
+                Section("Trạng thái") {
+                    Toggle("Đánh dấu cần kiểm tra lại", isOn: $question.needsReview)
+                    HStack {
+                        Text("Nguồn nhận diện")
+                        Spacer()
+                        Text(question.detectionMethod.displayName)
+                            .foregroundColor(.secondary)
+                            .font(.caption)
+                    }
+                }
+            }
+            .navigationTitle("Chỉnh sửa câu \(questionIndex + 1)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        relabelOptions()
+                        question.detectionMethod = .manualEdit
+                        if !question.needsReview {
+                            question.warningMessage = nil
+                        }
+                        onSave(question)
+                        dismiss()
+                    }
+                    .bold()
+                }
+            }
+        }
+    }
+
+    private func relabelOptions() {
+        for i in question.options.indices {
+            question.options[i].label = i < letters.count ? letters[i] : "\(i + 1)"
+        }
+        if question.correctOptionIndex >= question.options.count {
+            question.correctOptionIndex = max(0, question.options.count - 1)
+        }
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\QuizResultView.swift =====
+import SwiftUI
+
+struct QuizResultView: View {
+    let deckTitle: String
+    let items: [ActiveQuizItem]
+    let durationSeconds: Int
+    var onRetryWrongOnly: () -> Void
+    var onRetakeShuffled: () -> Void
+    var onFinish: () -> Void
+
+    enum ReviewFilter: String, CaseIterable, Identifiable {
+        case all = "Tất cả"
+        case wrong = "Câu sai"
+        case correct = "Câu đúng"
+
+        var id: String { rawValue }
+    }
+
+    @State private var filter: ReviewFilter = .all
+
+    private var correctCount: Int {
+        items.filter { $0.isCorrect }.count
+    }
+
+    private var wrongCount: Int {
+        items.count - correctCount
+    }
+
+    private var score10: Double {
+        guard !items.isEmpty else { return 0 }
+        return (Double(correctCount) / Double(items.count)) * 10.0
+    }
+
+    private var filteredItems: [(Int, ActiveQuizItem)] {
+        let indexed = items.enumerated().map { ($0.offset, $0.element) }
+        switch filter {
+        case .all: return indexed
+        case .wrong: return indexed.filter { !$0.1.isCorrect }
+        case .correct: return indexed.filter { $0.1.isCorrect }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                // Score Header Card
+                VStack(spacing: 14) {
+                    Text(deckTitle)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .foregroundColor(.secondary)
+
+                    ZStack {
+                        Circle()
+                            .stroke(Color(.systemGray5), lineWidth: 14)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(score10 / 10.0))
+                            .stroke(scoreColor, style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        VStack(spacing: 2) {
+                            Text(String(format: "%.2f", score10))
+                                .font(.system(size: 36, weight: .bold, design: .rounded))
+                                .foregroundColor(scoreColor)
+                            Text("Thang điểm 10")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(width: 150, height: 150)
+
+                    HStack(spacing: 24) {
+                        metricBadge(title: "Đúng", value: "\(correctCount)", color: .green)
+                        metricBadge(title: "Sai / Bỏ trống", value: "\(wrongCount)", color: .red)
+                        metricBadge(title: "Thời gian", value: formatTime(durationSeconds), color: .accentColor)
+                    }
+
+                    VStack(spacing: 10) {
+                        if wrongCount > 0 {
+                            Button {
+                                onRetryWrongOnly()
+                            } label: {
+                                Label("Ôn lại \(wrongCount) câu làm sai", systemImage: "arrow.counterclockwise.circle.fill")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                onRetakeShuffled()
+                            } label: {
+                                Label("Làm lại (trộn mới)", systemImage: "shuffle")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button {
+                                onFinish()
+                            } label: {
+                                Text("Về kho đề")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .padding()
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+
+                // Filter bar
+                Picker("Lọc kết quả", selection: $filter) {
+                    ForEach(ReviewFilter.allCases) { f in
+                        Text(f.rawValue).tag(f)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                // Detailed answers list
+                LazyVStack(spacing: 12) {
+                    ForEach(filteredItems, id: \.1.id) { idx, item in
+                        reviewCard(number: idx + 1, item: item)
+                    }
+                }
+            }
+            .padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Kết quả bài làm")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Xong") { onFinish() }
+                    .bold()
+            }
+        }
+    }
+
+    private var scoreColor: Color {
+        if score10 >= 8.0 { return .green }
+        if score10 >= 5.0 { return .orange }
+        return .red
+    }
+
+    private func metricBadge(title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.title3.bold())
+                .foregroundColor(color)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func reviewCard(number: Int, item: ActiveQuizItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Câu \(number)")
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(item.isCorrect ? Color.green.opacity(0.16) : Color.red.opacity(0.16))
+                    .foregroundColor(item.isCorrect ? .green : .red)
+                    .clipShape(Capsule())
+
+                Spacer()
+
+                Label(
+                    item.isCorrect ? "Chính xác" : (item.selectedDisplayIndex == nil ? "Chưa trả lời" : "Chưa đúng"),
+                    systemImage: item.isCorrect ? "checkmark.circle.fill" : "xmark.circle.fill"
+                )
+                .font(.caption.bold())
+                .foregroundColor(item.isCorrect ? .green : .red)
+            }
+
+            Text(item.question.prompt)
+                .font(.body)
+
+            ForEach(item.question.imageFilenames, id: \.self) { img in
+                QuizImageThumbnail(filename: img, maxHeight: 180)
+            }
+
+            VStack(spacing: 6) {
+                ForEach(item.displayOptions.indices, id: \.self) { optIdx in
+                    let opt = item.displayOptions[optIdx]
+                    let isRight = optIdx == item.correctDisplayIndex
+                    let isChosen = optIdx == item.selectedDisplayIndex
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("\(opt.label).")
+                            .font(.subheadline.bold())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(opt.text)
+                                .font(.subheadline)
+                            if let optImg = opt.imageFilename {
+                                QuizImageThumbnail(filename: optImg, maxHeight: 110)
+                            }
+                        }
+                        Spacer()
+                        if isRight {
+                            Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                        } else if isChosen {
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.red)
+                        }
+                    }
+                    .padding(10)
+                    .background(
+                        isRight ? Color.green.opacity(0.14)
+                        : (isChosen ? Color.red.opacity(0.14) : Color(.tertiarySystemGroupedBackground))
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+
+            if let exp = item.question.explanation, !exp.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "lightbulb.fill")
+                        .foregroundColor(.yellow)
+                    Text(exp)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.yellow.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func formatTime(_ secs: Int) -> String {
+        let m = secs / 60
+        let s = secs % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\QuizRunnerView.swift =====
+import SwiftUI
+
+struct QuizRunnerView: View {
+    let deck: QuizDeck
+    let config: QuizSessionConfig
+
+    @EnvironmentObject var storage: QuizStorage
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var items: [ActiveQuizItem] = []
+    @State private var currentIndex: Int = 0
+    @State private var elapsedSeconds: Int = 0
+    @State private var isFinished: Bool = false
+    @State private var showNavigatorSheet: Bool = false
+    @State private var showSubmitConfirm: Bool = false
+    @State private var showExitConfirm: Bool = false
+
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var answeredCount: Int {
+        items.filter { $0.isAnswered }.count
+    }
+
+    private var remainingSeconds: Int? {
+        guard config.timeLimitMinutes > 0 else { return nil }
+        return max(0, config.timeLimitMinutes * 60 - elapsedSeconds)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isFinished {
+                    QuizResultView(
+                        deckTitle: deck.title,
+                        items: items,
+                        durationSeconds: elapsedSeconds,
+                        onRetryWrongOnly: startWrongRetry,
+                        onRetakeShuffled: startFreshSession,
+                        onFinish: { dismiss() }
+                    )
+                } else if items.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "doc.questionmark")
+                            .font(.largeTitle)
+                            .foregroundColor(.secondary)
+                        Text("Không có câu hỏi trắc nghiệm hợp lệ để làm bài.")
+                            .foregroundColor(.secondary)
+                        Button("Quay lại") { dismiss() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                } else {
+                    activeQuizContent
+                }
+            }
+            .onAppear {
+                if items.isEmpty {
+                    startFreshSession()
+                }
+            }
+            .onReceive(timer) { _ in
+                guard !isFinished && !items.isEmpty else { return }
+                elapsedSeconds += 1
+                if let rem = remainingSeconds, rem == 0 {
+                    finishQuiz()
+                }
+            }
+            .sheet(isPresented: $showNavigatorSheet) {
+                questionGridSheet
+            }
+            .alert("Nộp bài kiểm tra?", isPresented: $showSubmitConfirm) {
+                Button("Hủy", role: .cancel) {}
+                Button("Nộp bài", role: .destructive) {
+                    finishQuiz()
+                }
+            } message: {
+                let unanswered = items.count - answeredCount
+                if unanswered > 0 {
+                    Text("Bạn còn \(unanswered) câu chưa trả lời. Bạn có chắc chắn muốn nộp bài ngay?")
+                } else {
+                    Text("Bạn đã hoàn thành \(answeredCount)/\(items.count) câu. Xác nhận nộp bài để chấm điểm?")
+                }
+            }
+            .alert("Thoát bài kiểm tra?", isPresented: $showExitConfirm) {
+                Button("Tiếp tục làm", role: .cancel) {}
+                Button("Thoát", role: .destructive) { dismiss() }
+            } message: {
+                Text("Tiến trình bài làm hiện tại sẽ không được lưu.")
+            }
+        }
+    }
+
+    private var activeQuizContent: some View {
+        let currentItem = items[currentIndex]
+
+        return VStack(spacing: 0) {
+            // Top progress bar
+            VStack(spacing: 6) {
+                HStack {
+                    Text("Câu \(currentIndex + 1) / \(items.count)")
+                        .font(.subheadline.bold())
+
+                    Spacer()
+
+                    if let rem = remainingSeconds {
+                        Label(formatClock(rem), systemImage: "timer")
+                            .font(.subheadline.monospacedDigit().bold())
+                            .foregroundColor(rem < 60 ? .red : .accentColor)
+                    } else {
+                        Label(formatClock(elapsedSeconds), systemImage: "clock")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+
+                    Text("Đã làm: \(answeredCount)/\(items.count)")
+                        .font(.caption.bold())
+                        .foregroundColor(.secondary)
+                }
+
+                ProgressView(value: Double(answeredCount), total: Double(max(1, items.count)))
+                    .tint(.accentColor)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground))
+
+            // Main question scroll view
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Prompt Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Câu \(currentIndex + 1)")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.accentColor.opacity(0.15))
+                                .foregroundColor(.accentColor)
+                                .clipShape(Capsule())
+
+                            if currentItem.question.detectionMethod == .defaultedToA {
+                                Text("Đáp án mặc định A")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange.opacity(0.18))
+                                    .foregroundColor(.orange)
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                        }
+
+                        Text(currentItem.question.prompt)
+                            .font(.body)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        ForEach(currentItem.question.imageFilenames, id: \.self) { img in
+                            QuizImageThumbnail(filename: img, maxHeight: 260)
+                        }
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    // Options
+                    VStack(spacing: 10) {
+                        ForEach(currentItem.displayOptions.indices, id: \.self) { optIdx in
+                            optionButton(item: currentItem, optIndex: optIdx)
+                        }
+                    }
+
+                    // Instant feedback explanation
+                    if config.instantFeedback && currentItem.isAnswered {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(
+                                currentItem.isCorrect ? "Chính xác!" : "Chưa đúng — Đáp án đúng là \(currentItem.displayOptions[currentItem.correctDisplayIndex].label)",
+                                systemImage: currentItem.isCorrect ? "checkmark.seal.fill" : "xmark.octagon.fill"
+                            )
+                            .font(.subheadline.bold())
+                            .foregroundColor(currentItem.isCorrect ? .green : .red)
+
+                            if let exp = currentItem.question.explanation, !exp.isEmpty {
+                                Text(exp)
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background((currentItem.isCorrect ? Color.green : Color.red).opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+
+            // Bottom Navigation Bar
+            HStack(spacing: 12) {
+                Button {
+                    if currentIndex > 0 { currentIndex -= 1 }
+                } label: {
+                    Label("Trước", systemImage: "chevron.left")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.bordered)
+                .disabled(currentIndex == 0)
+
+                Button {
+                    showNavigatorSheet = true
+                } label: {
+                    Image(systemName: "square.grid.3x3.fill")
+                        .font(.title3)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.bordered)
+
+                if currentIndex < items.count - 1 {
+                    Button {
+                        currentIndex += 1
+                    } label: {
+                        HStack {
+                            Text("Tiếp")
+                            Image(systemName: "chevron.right")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button {
+                        showSubmitConfirm = true
+                    } label: {
+                        Text("Nộp bài")
+                            .bold()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground))
+        }
+        .navigationTitle(deck.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button("Thoát") {
+                    showExitConfirm = true
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("Nộp bài") {
+                    showSubmitConfirm = true
+                }
+                .bold()
+            }
+        }
+    }
+
+    private func optionButton(item: ActiveQuizItem, optIndex: Int) -> some View {
+        let opt = item.displayOptions[optIndex]
+        let isSelected = item.selectedDisplayIndex == optIndex
+        let showReveal = config.instantFeedback && item.isAnswered
+        let isCorrectOpt = optIndex == item.correctDisplayIndex
+
+        let bgColor: Color
+        let borderColor: Color
+        let badgeBg: Color
+        let badgeFg: Color
+
+        if showReveal {
+            if isCorrectOpt {
+                bgColor = Color.green.opacity(0.14)
+                borderColor = .green
+                badgeBg = .green
+                badgeFg = .white
+            } else if isSelected {
+                bgColor = Color.red.opacity(0.14)
+                borderColor = .red
+                badgeBg = .red
+                badgeFg = .white
+            } else {
+                bgColor = Color(.secondarySystemGroupedBackground)
+                borderColor = Color(.separator)
+                badgeBg = Color(.tertiarySystemGroupedBackground)
+                badgeFg = .primary
+            }
+        } else if isSelected {
+            bgColor = Color.accentColor.opacity(0.14)
+            borderColor = .accentColor
+            badgeBg = .accentColor
+            badgeFg = .white
+        } else {
+            bgColor = Color(.secondarySystemGroupedBackground)
+            borderColor = Color(.separator)
+            badgeBg = Color(.tertiarySystemGroupedBackground)
+            badgeFg = .primary
+        }
+
+        return Button {
+            selectOption(optIndex)
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Text(opt.label)
+                    .font(.subheadline.bold())
+                    .frame(width: 32, height: 32)
+                    .background(badgeBg)
+                    .foregroundColor(badgeFg)
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(opt.text.isEmpty ? "(Phương án trống)" : opt.text)
+                        .font(.body)
+                        .foregroundColor(.primary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let optImg = opt.imageFilename {
+                        QuizImageThumbnail(filename: optImg, maxHeight: 130)
+                    }
+                }
+                .padding(.top, 4)
+
+                Spacer()
+
+                if showReveal && isCorrectOpt {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                        .padding(.top, 6)
+                } else if showReveal && isSelected && !isCorrectOpt {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.red)
+                        .padding(.top, 6)
+                }
+            }
+            .padding(12)
+            .background(bgColor)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(borderColor, lineWidth: isSelected || (showReveal && isCorrectOpt) ? 1.8 : 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var questionGridSheet: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
+                    ForEach(items.indices, id: \.self) { idx in
+                        let item = items[idx]
+                        let bg: Color = {
+                            if config.instantFeedback && item.isAnswered {
+                                return item.isCorrect ? .green : .red
+                            }
+                            if item.isAnswered {
+                                return .accentColor
+                            }
+                            return Color(.secondarySystemGroupedBackground)
+                        }()
+
+                        Button {
+                            currentIndex = idx
+                            showNavigatorSheet = false
+                        } label: {
+                            Text("\(idx + 1)")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(bg)
+                                .foregroundColor(item.isAnswered ? .white : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(idx == currentIndex ? Color.primary : Color.clear, lineWidth: 2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("Danh sách câu hỏi")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Đóng") { showNavigatorSheet = false }
+                }
+            }
+        }
+    }
+
+    private func selectOption(_ optIdx: Int) {
+        if config.instantFeedback && items[currentIndex].isAnswered {
+            return
+        }
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+        items[currentIndex].selectedDisplayIndex = optIdx
+    }
+
+    private func startFreshSession() {
+        items = ActiveQuizItem.buildItems(from: deck, config: config)
+        currentIndex = 0
+        elapsedSeconds = 0
+        isFinished = false
+    }
+
+    private func startWrongRetry() {
+        let wrongQuestions = items.filter { !$0.isCorrect }.map { $0.question }
+        let tempDeck = QuizDeck(
+            id: deck.id,
+            title: "\(deck.title) (Ôn câu sai)",
+            sourceFilename: deck.sourceFilename,
+            sourceType: deck.sourceType,
+            questions: wrongQuestions
+        )
+        var retryConfig = config
+        retryConfig.useAllQuestions = true
+        items = ActiveQuizItem.buildItems(from: tempDeck, config: retryConfig)
+        currentIndex = 0
+        elapsedSeconds = 0
+        isFinished = false
+    }
+
+    private func finishQuiz() {
+        guard !isFinished else { return }
+        isFinished = true
+        let correct = items.filter { $0.isCorrect }.count
+        let record = QuizHistoryRecord(
+            deckId: deck.id,
+            deckTitle: deck.title,
+            completedAt: Date(),
+            correctCount: correct,
+            totalCount: items.count,
+            durationSeconds: elapsedSeconds
+        )
+        storage.addHistoryRecord(record)
+    }
+
+    private func formatClock(_ secs: Int) -> String {
+        let m = secs / 60
+        let s = secs % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\QuizSetupSheet.swift =====
+import SwiftUI
+
+struct QuizSetupSheet: View {
+    let deck: QuizDeck
+    var onStart: (QuizSessionConfig) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var useAllQuestions: Bool = true
+    @State private var questionCount: Int = 20
+    @State private var shuffleQuestions: Bool = true
+    @State private var shuffleOptions: Bool = true
+    @State private var instantFeedback: Bool = true
+    @State private var timeLimitMinutes: Int = 0
+
+    private var eligibleCount: Int {
+        deck.questions.filter { $0.options.count >= 2 }.count
+    }
+
+    private let timeOptions = [0, 10, 15, 30, 45, 60, 90]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Số lượng câu hỏi (khả dụng: \(eligibleCount) câu trắc nghiệm)") {
+                    Toggle("Làm tất cả (\(eligibleCount) câu)", isOn: $useAllQuestions)
+
+                    if !useAllQuestions && eligibleCount > 1 {
+                        Stepper("Số câu làm: \(questionCount)", value: $questionCount, in: 1...eligibleCount)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach([10, 20, 30, 40, 50, 60, 100].filter { $0 < eligibleCount }, id: \.self) { preset in
+                                    Button("\(preset) câu") {
+                                        questionCount = preset
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(questionCount == preset ? .accentColor : .secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                Section("Trộn đề thi") {
+                    Toggle(isOn: $shuffleQuestions) {
+                        Label("Trộn thứ tự câu hỏi", systemImage: "shuffle")
+                    }
+                    Toggle(isOn: $shuffleOptions) {
+                        Label("Trộn thứ tự đáp án A, B, C, D", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+
+                Section("Chế độ làm bài") {
+                    Picker("Chế độ", selection: $instantFeedback) {
+                        Text("Luyện tập (hiện đúng/sai ngay)").tag(true)
+                        Text("Thi thử (chấm điểm khi nộp bài)").tag(false)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+
+                Section("Thời gian làm bài") {
+                    Picker("Giới hạn thời gian", selection: $timeLimitMinutes) {
+                        ForEach(timeOptions, id: \.self) { mins in
+                            Text(mins == 0 ? "Không giới hạn" : "\(mins) phút").tag(mins)
+                        }
+                    }
+                }
+
+                if deck.defaultedToACount > 0 {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text("Đề này còn \(deck.defaultedToACount) câu đang dùng đáp án mặc định A. Bạn vẫn có thể làm bài hoặc quay lại chỉnh đáp án hàng loạt trước.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Thiết lập bài kiểm tra")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                questionCount = min(20, max(1, eligibleCount))
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Bắt đầu") {
+                        let cfg = QuizSessionConfig(
+                            useAllQuestions: useAllQuestions,
+                            questionCount: min(questionCount, max(1, eligibleCount)),
+                            shuffleQuestions: shuffleQuestions,
+                            shuffleOptions: shuffleOptions,
+                            instantFeedback: instantFeedback,
+                            timeLimitMinutes: timeLimitMinutes
+                        )
+                        dismiss()
+                        onStart(cfg)
+                    }
+                    .bold()
+                    .disabled(eligibleCount == 0)
+                }
+            }
+        }
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Views\ZoomableImageView.swift =====
+import SwiftUI
+
+struct QuizImageThumbnail: View {
+    let filename: String
+    var maxHeight: CGFloat = 220
+
+    @EnvironmentObject var storage: QuizStorage
+    @State private var showFullScreen = false
+
+    var body: some View {
+        if let uiImage = storage.loadImage(named: filename) {
+            Button {
+                showFullScreen = true
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: maxHeight)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color(.separator), lineWidth: 0.5)
+                        )
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(6)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Circle())
+                        .padding(8)
+                }
+            }
+            .buttonStyle(.plain)
+            .fullScreenCover(isPresented: $showFullScreen) {
+                FullScreenZoomableImage(image: uiImage)
+            }
+        }
+    }
+}
+
+struct FullScreenZoomableImage: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geo in
+                ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: geo.size.width * scale, height: geo.size.height * scale)
+                        .gesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    let delta = value / lastScale
+                                    lastScale = value
+                                    scale = min(max(scale * delta, 1.0), 5.0)
+                                }
+                                .onEnded { _ in
+                                    lastScale = 1.0
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            withAnimation {
+                                scale = scale > 1.5 ? 1.0 : 2.5
+                            }
+                        }
+                }
+                .background(Color.black)
+            }
+            .background(Color.black.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Đóng") {
+                        dismiss()
+                    }
+                    .foregroundColor(.white)
+                    .bold()
+                }
+            }
+            .toolbarBackground(.black, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+        }
+    }
+}
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\Info.plist =====
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>vi</string>
+	<key>CFBundleDisplayName</key>
+	<string>QuizCraft</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>AccentColor</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF Document</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Microsoft Word Document</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.openxmlformats.wordprocessingml.document</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
+
+===== C:\Users\DELL\.gemini\antigravity\scratch\QuizCraftiOS\QuizCraft\QuizCraftApp.swift =====
+import SwiftUI
+
+@main
+struct QuizCraftApp: App {
+    @StateObject private var storage = QuizStorage.shared
+
+    var body: some Scene {
+        WindowGroup {
+            HomeView()
+                .environmentObject(storage)
+        }
+    }
+}
+

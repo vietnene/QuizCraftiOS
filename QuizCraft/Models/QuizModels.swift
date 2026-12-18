@@ -137,7 +137,8 @@ struct ActiveQuizItem: Identifiable, Hashable {
     static let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
 
     static func buildItems(from deck: QuizDeck, config: QuizSessionConfig) -> [ActiveQuizItem] {
-        var pool = deck.questions.filter { !$0.options.isEmpty }
+        // Đồng bộ với QuizSetupSheet và DeckDetailView: chỉ lấy câu có ít nhất 2 phương án
+        var pool = deck.questions.filter { $0.options.count >= 2 }
         if config.shuffleQuestions {
             pool.shuffle()
         }

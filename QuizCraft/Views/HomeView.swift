@@ -30,6 +30,11 @@ struct HomeView: View {
                 .tabItem {
                     Label("Lịch sử", systemImage: "clock.arrow.circlepath")
                 }
+
+            SettingsView()
+                .tabItem {
+                    Label("Cài đặt", systemImage: "gearshape.fill")
+                }
         }
         .fileImporter(
             isPresented: $showFileImporter,

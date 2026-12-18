@@ -129,7 +129,7 @@ struct QuizRunnerView: View {
             // Main question scroll view
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Prompt Card
+                    // Prompt Card (đã xóa nhãn "Đáp án mặc định A" khi vào thi)
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("Câu \(currentIndex + 1)")
@@ -140,15 +140,6 @@ struct QuizRunnerView: View {
                                 .foregroundColor(.accentColor)
                                 .clipShape(Capsule())
 
-                            if currentItem.question.detectionMethod == .defaultedToA {
-                                Text("Đáp án mặc định A")
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color.orange.opacity(0.18))
-                                    .foregroundColor(.orange)
-                                    .clipShape(Capsule())
-                            }
                             Spacer()
                         }
 

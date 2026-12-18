@@ -12,6 +12,9 @@ final class QuizNormalizer {
         var underlineRatio: Double
         var colorRatio: Double
         var highlightRatio: Double
+        var leadingBold: Bool
+        var leadingUnderline: Bool
+        var leadingColored: Bool
         var markerMethod: AnswerDetectionMethod?
     }
 
@@ -70,9 +73,15 @@ final class QuizNormalizer {
         #"^(\d{1,4})\s*[.)]\s*(.+)$"#
     )
 
-    // 8. Standard option A-F with optional leading X / * / checkmark
+    // 8. Standard option A-F with optional leading X / * / checkmark / [X] / (X)
+    // Đã hỗ trợ: "X A.", "X   C.", "x. B.", "[X] D.", "*A.", "* B.", "✓ C."
     private static let standardOptionRegex = regex(
-        #"^(?:(\*|\[[xX✓✔]\]\s*|[xX✓✔√→>]\s+))?([A-Fa-f])\s*[.):]\s*(.*)$"#
+        #"^(?:(\*\s*|\[[xX✓✔]\]\s*|\([xX✓✔]\)\s*|[xX✓✔√→>][\.\-–\)]?\s+))?([A-Fa-f])\s*[.):]\s*(.*)$"#
+    )
+
+    // 8b. Standalone marker line (ví dụ cột riêng trong bảng Word chỉ chứa mỗi chữ "X" hoặc "*")
+    private static let standaloneMarkerRegex = regex(
+        #"^(?:(\*)|\[[xX✓✔]\]|\([xX✓✔]\)|[xX✓✔√→>])$"#
     )
 
     // 9. Explicit answer line: "Đáp án đúng: C. Repeater", "Đáp án: B", "Answer: A", "ĐA: D"
@@ -109,19 +118,20 @@ final class QuizNormalizer {
         var warnings = document.warnings
         var tcvn3Count = 0
 
-        // Step 1: Preprocess lines (TCVN3 conversion + split inline A/B/C/D options if on 1 line)
+        // Step 1: Preprocess lines (TCVN3 conversion + normalize Unicode spaces + split inline options)
         var processedLines: [ExtractedLine] = []
         for rawLine in document.lines {
             let (convertedText, didConvert) = TCVN3Converter.convertIfNeeded(rawLine.text)
             if didConvert { tcvn3Count += 1 }
 
             var cleanLine = rawLine
-            cleanLine.text = convertedText
+            // Chuẩn hóa NBSP (\u{00A0}), tab, zero-width space về dấu cách ASCII thường sau khi giải mã TCVN3
+            cleanLine.text = normalizeWhitespace(convertedText)
 
-            // Skip summary table rows that clearly don't look like questions or options
+            // Skip summary table rows that clearly don't look like questions, options, or standalone answer markers
             if cleanLine.isInTable && cleanLine.imageFilenames.isEmpty {
                 let t = cleanLine.text
-                if !looksLikeQuestionOrOption(t) {
+                if !looksLikeQuestionOrOption(t) && !matches(standaloneMarkerRegex, in: t) {
                     continue
                 }
             }
@@ -134,11 +144,17 @@ final class QuizNormalizer {
         var trailingKeyMap: [Int: Int] = [:]
         let contentLines = extractTrailingAnswerKey(from: processedLines, keyMap: &trailingKeyMap)
 
+        // Kiểm tra xem tài liệu có dùng tiêu đề dạng "Câu X" hay không để tránh nhận nhầm danh sách 1. 2. trong đề bài
+        let usesCauHeaders = contentLines.contains { line in
+            matches(cauQuestionRegex, in: line.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+
         // Step 3: State-machine parse into DraftQuestions
         var drafts: [DraftQuestion] = []
         var current: DraftQuestion? = nil
         var autoCounter = 0
         var inExplanation = false
+        var pendingMarkerForNextOption: String? = nil
 
         func flushCurrent() {
             if let q = current {
@@ -146,6 +162,7 @@ final class QuizNormalizer {
             }
             current = nil
             inExplanation = false
+            pendingMarkerForNextOption = nil
         }
 
         for line in contentLines {
@@ -172,9 +189,16 @@ final class QuizNormalizer {
 
             // Ignore section headers or stray VB metadata
             if matches(sectionHeaderRegex, in: trimmed) {
+                pendingMarkerForNextOption = nil
                 continue
             }
             if matches(vbScoreMetaRegex, in: trimmed) || matches(strayParenNumberRegex, in: trimmed) {
+                continue
+            }
+
+            // Check standalone marker line (ví dụ ô riêng trong bảng Word chỉ có chữ "X" hoặc "*")
+            if matches(standaloneMarkerRegex, in: trimmed), current != nil {
+                pendingMarkerForNextOption = trimmed
                 continue
             }
 
@@ -183,6 +207,7 @@ final class QuizNormalizer {
                 if let idx = answerTokenToIndex(caps[0]) {
                     current!.explicitAnswerIndex = idx
                 }
+                pendingMarkerForNextOption = nil
                 continue
             }
 
@@ -192,6 +217,7 @@ final class QuizNormalizer {
                     current!.explicitAnswerIndex = idx
                 }
                 inExplanation = false
+                pendingMarkerForNextOption = nil
                 continue
             }
 
@@ -199,6 +225,7 @@ final class QuizNormalizer {
             if matches(explanationRegex, in: trimmed), current != nil {
                 current!.explanationLines.append(trimmed)
                 inExplanation = true
+                pendingMarkerForNextOption = nil
                 continue
             }
 
@@ -206,19 +233,22 @@ final class QuizNormalizer {
             if let caps = capture(vbOptionRegex, in: trimmed), current != nil {
                 inExplanation = false
                 let rawBody = cleanVBText(caps[1])
-                appendOption(rawBody: rawBody, leadingMarker: nil, line: line, to: &current!)
+                appendOption(rawBody: rawBody, leadingMarker: pendingMarkerForNextOption, line: line, to: &current!)
+                pendingMarkerForNextOption = nil
                 continue
             }
             if let caps = capture(truncatedCommaOptionRegex, in: trimmed), current != nil {
                 inExplanation = false
                 let rawBody = cleanVBText(caps[1])
-                appendOption(rawBody: rawBody, leadingMarker: nil, line: line, to: &current!)
+                appendOption(rawBody: rawBody, leadingMarker: pendingMarkerForNextOption, line: line, to: &current!)
+                pendingMarkerForNextOption = nil
                 continue
             }
             if let caps = capture(truncatedDigitOptionRegex, in: trimmed), current != nil {
                 inExplanation = false
                 let rawBody = cleanVBText(caps[1])
-                appendOption(rawBody: rawBody, leadingMarker: nil, line: line, to: &current!)
+                appendOption(rawBody: rawBody, leadingMarker: pendingMarkerForNextOption, line: line, to: &current!)
+                pendingMarkerForNextOption = nil
                 continue
             }
 
@@ -254,12 +284,12 @@ final class QuizNormalizer {
                 let body = caps[1].trimmingCharacters(in: .whitespaces)
                 let shouldStartNew: Bool
                 if current == nil {
-                    shouldStartNew = true
+                    shouldStartNew = !usesCauHeaders
                 } else if current!.options.count >= 2 {
                     shouldStartNew = true
-                } else if num == current!.displayNumber + 1 && !current!.promptLines.isEmpty {
+                } else if !usesCauHeaders && num == current!.displayNumber + 1 && (!current!.options.isEmpty || current!.extraUnlabeledLines.count >= 2) {
                     shouldStartNew = true
-                } else if current!.promptLines.isEmpty && current!.options.isEmpty {
+                } else if !usesCauHeaders && current!.promptLines.isEmpty && current!.options.isEmpty {
                     shouldStartNew = true
                 } else {
                     shouldStartNew = false
@@ -278,29 +308,35 @@ final class QuizNormalizer {
 
             // Check standard option: "A. ...", "X A. ...", "*B. ...", "a. ..."
             if let caps = capture(standardOptionRegex, in: trimmed), current != nil {
-                let leadingMarker = caps[0].trimmingCharacters(in: .whitespaces)
+                let regexMarker = caps[0].trimmingCharacters(in: .whitespaces)
+                let effectiveMarker = regexMarker.isEmpty ? pendingMarkerForNextOption : regexMarker
                 let letter = caps[1].uppercased()
                 let rawBody = caps[2]
 
-                if isValidStandardOptionTransition(letter: letter, existingCount: current!.options.count, hasLeadingMarker: !leadingMarker.isEmpty) {
+                if isValidStandardOptionTransition(
+                    letter: letter,
+                    existingCount: current!.options.count,
+                    hasLeadingMarker: effectiveMarker != nil
+                ) {
                     inExplanation = false
                     appendOption(
                         rawBody: cleanOuterQuotes(rawBody),
-                        leadingMarker: leadingMarker.isEmpty ? nil : leadingMarker,
+                        leadingMarker: effectiveMarker,
                         line: line,
                         to: &current!
                     )
+                    pendingMarkerForNextOption = nil
                     continue
                 }
             }
 
             // Continuation lines
+            pendingMarkerForNextOption = nil
             guard current != nil else { continue }
 
             if inExplanation {
                 current!.explanationLines.append(trimmed)
             } else if !current!.options.isEmpty {
-                // Continuation of last option (unless it's VB continuation for prompt? No, options already started)
                 let cleaned = cleanVBText(trimmed)
                 if !cleaned.isEmpty {
                     let lastIdx = current!.options.count - 1
@@ -315,7 +351,7 @@ final class QuizNormalizer {
                     }
                 }
             } else {
-                // No explicit options yet: could be prompt text, VB multiline prompt, OR unlabeled options (like Sample 3)
+                // No explicit options yet: could be prompt text, VB multiline prompt, OR unlabeled options
                 if current!.promptLines.isEmpty {
                     let cleaned = cleanVBText(trimmed)
                     if !cleaned.isEmpty {
@@ -422,6 +458,24 @@ final class QuizNormalizer {
         )
     }
 
+    // MARK: - Whitespace Normalization
+
+    private static func normalizeWhitespace(_ input: String) -> String {
+        var out = ""
+        out.reserveCapacity(input.count)
+        for scalar in input.unicodeScalars {
+            switch scalar.value {
+            case 0x00A0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000, 0x0009:
+                out.append(" ")
+            case 0x200B, 0x200C, 0x200D, 0xFEFF:
+                continue
+            default:
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
     // MARK: - Unlabeled Line Resolution
 
     private static func resolveUnlabeledLines(in draft: inout DraftQuestion) {
@@ -455,7 +509,7 @@ final class QuizNormalizer {
             return
         }
 
-        // Case 1: Single/multiple dash lines like "- Chia sẻ tài nguyên..." (Sample 3 short answer)
+        // Case 1: Single/multiple dash lines like "- Chia sẻ tài nguyên..." (short answer)
         if texts.count == 1 && texts[0].hasPrefix("-") {
             let answerText = String(texts[0].dropFirst()).trimmingCharacters(in: .whitespaces)
             if !answerText.isEmpty {
@@ -466,13 +520,16 @@ final class QuizNormalizer {
                     underlineRatio: extras[0].underlineRatio,
                     colorRatio: extras[0].colorRatio,
                     highlightRatio: extras[0].highlightRatio,
+                    leadingBold: extras[0].leadingBold,
+                    leadingUnderline: extras[0].leadingUnderline,
+                    leadingColored: extras[0].leadingColored,
                     markerMethod: .explicitKey
                 ))
             }
             return
         }
 
-        // Case 2: Unlabeled 4-option multiple choice (Sample 3 Câu 108..269: 4 lines, one ends/starts with "*")
+        // Case 2: Unlabeled 4-option multiple choice (4 lines, one ends/starts with "*" or distinct format)
         let hasStarOption = texts.contains { $0.hasSuffix("*") || $0.hasPrefix("*") }
         let hasDistinctFormat = extras.filter { $0.isSignificantlyBold || $0.hasDistinctColorOrHighlight || $0.isSignificantlyUnderlined }.count == 1
         let looksLikeFourOptions = (texts.count >= 2 && texts.count <= 6 && (hasStarOption || hasDistinctFormat))
@@ -498,6 +555,9 @@ final class QuizNormalizer {
                     underlineRatio: line.underlineRatio,
                     colorRatio: line.colorRatio,
                     highlightRatio: line.highlightRatio,
+                    leadingBold: line.leadingBold,
+                    leadingUnderline: line.leadingUnderline,
+                    leadingColored: line.leadingColored,
                     markerMethod: marker
                 ))
             }
@@ -524,8 +584,8 @@ final class QuizNormalizer {
         var marker: AnswerDetectionMethod? = nil
 
         // Leading marker from regex (X, *, ✓, [x], etc.)
-        if let m = leadingMarker, !m.isEmpty {
-            if m == "*" {
+        if let m = leadingMarker?.trimmingCharacters(in: .whitespaces), !m.isEmpty {
+            if m.hasPrefix("*") {
                 marker = .markerStar
             } else {
                 marker = .markerX
@@ -570,6 +630,9 @@ final class QuizNormalizer {
             underlineRatio: line.underlineRatio,
             colorRatio: line.colorRatio,
             highlightRatio: line.highlightRatio,
+            leadingBold: line.leadingBold,
+            leadingUnderline: line.leadingUnderline,
+            leadingColored: line.leadingColored,
             markerMethod: marker
         ))
     }
@@ -603,6 +666,22 @@ final class QuizNormalizer {
             return (idx, .boldFormat)
         }
 
+        // Priority 5.5: Chỉ riêng chữ cái đầu (A. / B. / C. / D.) được tô màu, gạch chân hoặc in đậm duy nhất 1 phương án
+        if optionCount >= 2 {
+            let coloredLeads = draft.options.enumerated().filter { $0.element.leadingColored }
+            if coloredLeads.count == 1 {
+                return (coloredLeads[0].offset, .colorOrHighlight)
+            }
+            let underlineLeads = draft.options.enumerated().filter { $0.element.leadingUnderline }
+            if underlineLeads.count == 1 {
+                return (underlineLeads[0].offset, .underlineFormat)
+            }
+            let boldLeads = draft.options.enumerated().filter { $0.element.leadingBold }
+            if boldLeads.count == 1 {
+                return (boldLeads[0].offset, .boldFormat)
+            }
+        }
+
         // Priority 6: Fallback to A (0) and flag for user notification
         return (0, .defaultedToA)
     }
@@ -628,17 +707,19 @@ final class QuizNormalizer {
     private static func isValidStandardOptionTransition(letter: String, existingCount: Int, hasLeadingMarker: Bool) -> Bool {
         let map = ["A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "F": 5]
         guard let idx = map[letter] else { return false }
-        if hasLeadingMarker { return true }
+        if hasLeadingMarker {
+            return idx >= existingCount || existingCount == 0
+        }
         if existingCount == 0 {
             return idx == 0
         }
-        return idx == existingCount || idx == existingCount - 1 || (idx <= 5 && idx > 0 && existingCount <= 5)
+        return idx >= existingCount && idx <= 5 && existingCount <= 5
     }
 
     private static func splitInlineOptionsIfNeeded(_ line: ExtractedLine) -> [ExtractedLine] {
         let text = line.text
-        // Only split if line starts with A. and contains separated B. (e.g., "A. 10   B. 20   C. 30   D. 40")
-        let pattern = #"(?=\s{2,}(?:[xX*]\s+)?[B-Db-d]\s*[.)]\s+)"#
+        // Only split if line starts with A. and contains separated B./C./D. (e.g., "A. 10   B. 20   C. 30   D. 40")
+        let pattern = #"(?=\s{2,}(?:(?:\*\s*|\[[xX✓✔]\]\s*|\([xX✓✔]\)\s*|[xX✓✔√→>]\s+))?[B-Fb-f]\s*[.):](?:\s+|$))"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return [line] }
         let ns = text as NSString
         let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
@@ -736,7 +817,7 @@ final class QuizNormalizer {
                 break
             }
         }
-        // Also strip stray unbalanced single leading/trailing quote from broken VB dumps like: “Là hình thức tấn công...
+        // Also strip stray unbalanced single leading/trailing quote from broken VB dumps
         if (s.first == "\"" || s.first == "\u{201C}") && !s.dropFirst().contains("\"") && !s.dropFirst().contains("\u{201D}") {
             s = String(s.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         }

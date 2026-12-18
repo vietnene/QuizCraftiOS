@@ -6,6 +6,9 @@ struct ExtractedLine {
     var underlineRatio: Double = 0.0
     var colorRatio: Double = 0.0
     var highlightRatio: Double = 0.0
+    var leadingBold: Bool = false
+    var leadingUnderline: Bool = false
+    var leadingColored: Bool = false
     var imageFilenames: [String] = []
     var isInTable: Bool = false
 
